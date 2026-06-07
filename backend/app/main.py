@@ -8,15 +8,25 @@ endpoint is included so `docker compose up` can be verified — the real
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from slowapi import _rate_limit_exceeded_handler
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
 
 from app.core.config import settings
 from app.core.logging import RequestIDMiddleware, configure_logging
+from app.core.rate_limit import limiter
+from app.routers import auth, users
 
 
 def create_app() -> FastAPI:
     configure_logging()
 
     app = FastAPI(title=settings.app_name)
+
+    # Rate limiting (slowapi): register the limiter + 429 handler + middleware.
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    app.add_middleware(SlowAPIMiddleware)
 
     # CORS locked to the configured frontend origin(s).
     app.add_middleware(
@@ -28,8 +38,10 @@ def create_app() -> FastAPI:
     )
     app.add_middleware(RequestIDMiddleware)
 
-    # Routers are registered in later phases:
-    #   auth, lines, part_numbers, materials, requests, warehouse, health.
+    # Routers. More are registered in later phases:
+    #   lines, part_numbers, materials, requests, warehouse, health.
+    app.include_router(auth.router)
+    app.include_router(users.router)
 
     @app.get("/", tags=["meta"])
     def root() -> dict[str, str]:

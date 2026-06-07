@@ -13,6 +13,10 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.3",
     "structlog>=24.1",
+    # Phase 3 — authentication
+    "argon2-cffi>=23.1",   # Argon2id password hashing
+    "pyjwt>=2.8",          # JWT access/refresh tokens
+    "slowapi>=0.1.9",      # login rate limiting (in-memory; no DB)
 ]
 
 # Database drivers are per-target — SQLite needs none (stdlib). Add the matching
@@ -21,7 +25,6 @@ dependencies = [
 #   PostgreSQL : psycopg[binary]   (postgresql+psycopg://...)
 #
 # Added in later phases:
-#   Phase 3 (auth): argon2-cffi, python-jose[cryptography], slowapi
 #   Phase 7 (ops):  sentry-sdk
 #   Production:      gunicorn
 
@@ -51,6 +54,17 @@ select = ["E", "F", "I", "B", "UP", "N", "W"]
 [tool.ruff.lint.per-file-ignores]
 # Alembic templates and generated migrations have their own conventions.
 "alembic/*" = ["E501"]
+# Seed/util scripts insert their path before importing the app package.
+"scripts/*" = ["E402"]
+
+[tool.ruff.lint.flake8-bugbear]
+# FastAPI uses these calls in argument defaults by design (B008 false positives).
+extend-immutable-calls = [
+    "fastapi.Depends",
+    "fastapi.Query",
+    "fastapi.Path",
+    "fastapi.Security",
+]
 
 # --- pytest -----------------------------------------------------------------
 [tool.pytest.ini_options]

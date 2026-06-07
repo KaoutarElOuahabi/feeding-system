@@ -4,9 +4,10 @@ Enterprise RM ordering & warehouse feeding application for Suprajit, modeled on
 the PRETTL PAM 360° "Feeding System". See [`PROJECT_SPEC.md`](./PROJECT_SPEC.md)
 and [`schema.sql`](./schema.sql) — they are the source of truth.
 
-> **Status: Phase 1 + 2 complete.** Repo layout, FastAPI backend skeleton,
-> SQLAlchemy models, and the initial Alembic migration. **No auth and no
-> business endpoints yet** — those come in Phase 3+.
+> **Status: Phase 1–3 complete.** Repo layout, FastAPI backend skeleton,
+> SQLAlchemy models, initial Alembic migration, and **authentication**
+> (Argon2id, JWT access/refresh, RBAC, login rate limiting). **No business
+> endpoints yet** (lines / requests / warehouse) — those come in Phase 4+.
 >
 > **Database:** runs natively on a local **SQLite** file (`backend/feeding.db`)
 > — no Docker, no DB server. The code is database-agnostic; switching to SQL
@@ -24,10 +25,13 @@ feeding-system/
    ├─ alembic.ini
    ├─ alembic/             # env.py + versions/0001_initial_schema.py
    ├─ app/
-   │  ├─ main.py           # app factory, CORS + request-id middleware
-   │  ├─ core/             # config, database (engine/session/Base), logging
-   │  └─ models/           # SQLAlchemy models matching schema.sql
-   └─ tests/               # pytest smoke tests (no DB required)
+   │  ├─ main.py           # app factory, CORS + request-id + rate-limit, routers
+   │  ├─ core/             # config, database, logging, security, rate_limit
+   │  ├─ models/           # SQLAlchemy models matching schema.sql
+   │  ├─ schemas/          # Pydantic request/response models (auth, user)
+   │  └─ routers/          # auth (login/refresh), users (/me)
+   ├─ scripts/            # seed_users.py (test users; not a migration)
+   └─ tests/               # pytest (auth + smoke; isolated in-memory DB)
 ```
 
 ## Run it natively (SQLite)
@@ -101,6 +105,53 @@ server defaults (`func.now()`, `true()`) so the same migration runs on SQLite,
 PostgreSQL, and SQL Server. To start over locally, stop the API and delete
 `backend/feeding.db`, then `alembic upgrade head` again.
 
+## Authentication (Phase 3)
+
+Endpoints: `POST /auth/login`, `POST /auth/refresh`, `GET /me`. Passwords are
+Argon2id-hashed; tokens are JWT (access ~15 min, refresh ~7 days). `/auth/login`
+is rate-limited (default `5/minute` per client IP). Roles: `team_leader`,
+`logistics`, `admin`, enforced via the `require_role(...)` dependency
+(matched exactly — admin is not an implicit superuser).
+
+> Override `JWT_SECRET_KEY` in `.env` for anything beyond local dev.
+
+### Seed test users
+
+After `alembic upgrade head`, with the venv active, from `backend/`:
+
+```bash
+python scripts/seed_users.py
+```
+
+Creates one user per role (idempotent — safe to re-run):
+
+| personnel_id | password       | role        |
+| ------------ | -------------- | ----------- |
+| 5260         | `TeamLeader#1` | team_leader |
+| 9001         | `Logistics#1`  | logistics   |
+| 1000         | `Admin#1`      | admin       |
+
+### Test login with curl
+
+```bash
+# 1. Log in -> { access_token, refresh_token, token_type }
+curl -s -X POST http://localhost:8000/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"personnel_id":"5260","password":"TeamLeader#1"}'
+
+# 2. Call /me with the access token
+curl -s http://localhost:8000/me \
+  -H "Authorization: Bearer <ACCESS_TOKEN>"
+
+# 3. Get fresh tokens from the refresh token
+curl -s -X POST http://localhost:8000/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token":"<REFRESH_TOKEN>"}'
+```
+
+A wrong password, missing/invalid token, or expired token returns `401`; a
+valid token with the wrong role returns `403`.
+
 ## Switching to SQL Server later
 
 1. Install a driver:  `pip install pyodbc`
@@ -123,7 +174,7 @@ pytest              # tests (both suites here need no database)
 
 ## Not built yet (next phases)
 
-Phase 3 auth (Argon2id, JWT, RBAC) · read endpoints · request creation ·
-warehouse scan + concurrency guard · Sentry + `/health` · frontend · CI.
-Seed users will be inserted by a dedicated script once Argon2id hashing exists
-(the bcrypt placeholders in `schema.sql` are intentionally not migrated).
+Phase 4 read endpoints (lines, part numbers, materials + stock) · Phase 5
+request creation + Production Requests · Phase 6 warehouse queue + scan
+(concurrency guard) · Phase 7 Sentry + `/health` + error handlers · frontend ·
+CI.
