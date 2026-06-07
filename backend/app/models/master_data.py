@@ -1,0 +1,66 @@
+"""Master data loaded from the SAP master-data export:
+production lines, part numbers, materials, and the bill of materials.
+"""
+
+from decimal import Decimal
+
+from sqlalchemy import (
+    Boolean,
+    ForeignKey,
+    Numeric,
+    String,
+    UniqueConstraint,
+    text,
+    true,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+
+class ProductionLine(Base):
+    __tablename__ = "production_lines"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    name: Mapped[str] = mapped_column(String(120), unique=True, nullable=False)
+    is_active: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=true()
+    )
+
+
+class PartNumber(Base):
+    __tablename__ = "part_numbers"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    part_number: Mapped[str] = mapped_column(String(40), nullable=False)
+    production_line_id: Mapped[int] = mapped_column(
+        ForeignKey("production_lines.id"), nullable=False
+    )
+    description: Mapped[str | None] = mapped_column(String(200))
+
+    __table_args__ = (UniqueConstraint("part_number", "production_line_id"),)
+
+
+class Material(Base):
+    __tablename__ = "materials"
+
+    # Kept as TEXT/VARCHAR (not numeric) to avoid scientific-notation corruption.
+    material_code: Mapped[str] = mapped_column(String(40), primary_key=True)
+    description: Mapped[str | None] = mapped_column(String(200))
+
+
+class Bom(Base):
+    __tablename__ = "bom"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    part_number_id: Mapped[int] = mapped_column(
+        ForeignKey("part_numbers.id", ondelete="CASCADE"), nullable=False
+    )
+    material_code: Mapped[str] = mapped_column(
+        ForeignKey("materials.material_code"), nullable=False
+    )
+    qty_per_unit: Mapped[Decimal | None] = mapped_column(
+        Numeric(12, 3), server_default=text("1")
+    )
+
+    __table_args__ = (UniqueConstraint("part_number_id", "material_code"),)

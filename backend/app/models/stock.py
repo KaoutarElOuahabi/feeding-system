@@ -1,0 +1,55 @@
+"""Stock (sourced from the SAP LT10 export) and the LT10 ingestion audit log."""
+
+from datetime import datetime
+from decimal import Decimal
+
+from sqlalchemy import (
+    DateTime,
+    ForeignKey,
+    Index,
+    Integer,
+    Numeric,
+    String,
+    Text,
+    UniqueConstraint,
+    func,
+    text,
+)
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base
+
+
+class Stock(Base):
+    __tablename__ = "stock"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    material_code: Mapped[str] = mapped_column(
+        ForeignKey("materials.material_code"), nullable=False
+    )
+    storage_type: Mapped[str | None] = mapped_column(String(10))  # ST: 211 (WH), 981 (AUDIT)
+    storage_bin: Mapped[str | None] = mapped_column(String(30))
+    quantity: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), nullable=False, server_default=text("0")
+    )
+    last_updated: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint("material_code", "storage_type", "storage_bin"),
+        Index("idx_stock_material", "material_code"),
+    )
+
+
+class StockImportLog(Base):
+    __tablename__ = "stock_import_log"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    source_file: Mapped[str | None] = mapped_column(String(255))
+    rows_loaded: Mapped[int | None] = mapped_column(Integer)
+    status: Mapped[str | None] = mapped_column(String(20))  # OK | FAILED
+    message: Mapped[str | None] = mapped_column(Text)
+    imported_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )

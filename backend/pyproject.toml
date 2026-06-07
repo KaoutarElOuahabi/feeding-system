@@ -1,0 +1,58 @@
+[project]
+name = "feeding-system-backend"
+version = "0.1.0"
+description = "Feeding System backend — Suprajit RM ordering / warehouse feeding (PRETTL-style)."
+# Spec targets Python 3.12 for production; relaxed to 3.11 so it runs on the
+# Python currently available locally. The code uses only 3.10+ syntax.
+requires-python = ">=3.11"
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "sqlalchemy>=2.0",
+    "alembic>=1.13",
+    "pydantic>=2.7",
+    "pydantic-settings>=2.3",
+    "structlog>=24.1",
+]
+
+# Database drivers are per-target — SQLite needs none (stdlib). Add the matching
+# driver when you switch DATABASE_URL:
+#   SQL Server : pyodbc            (mssql+pyodbc://...)
+#   PostgreSQL : psycopg[binary]   (postgresql+psycopg://...)
+#
+# Added in later phases:
+#   Phase 3 (auth): argon2-cffi, python-jose[cryptography], slowapi
+#   Phase 7 (ops):  sentry-sdk
+#   Production:      gunicorn
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.2",
+    "httpx>=0.27",
+    "ruff>=0.5",
+]
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools]
+packages = ["app"]
+
+# --- Ruff -------------------------------------------------------------------
+[tool.ruff]
+target-version = "py311"
+line-length = 100
+src = ["app", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "N", "W"]
+
+[tool.ruff.lint.per-file-ignores]
+# Alembic templates and generated migrations have their own conventions.
+"alembic/*" = ["E501"]
+
+# --- pytest -----------------------------------------------------------------
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
