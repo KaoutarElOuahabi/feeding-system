@@ -4,12 +4,13 @@ Enterprise RM ordering & warehouse feeding application for Suprajit, modeled on
 the PRETTL PAM 360° "Feeding System". See [`PROJECT_SPEC.md`](./PROJECT_SPEC.md)
 and [`schema.sql`](./schema.sql) — they are the source of truth.
 
-> **Status: Phase 1–5 complete.** Repo layout, FastAPI backend skeleton,
+> **Status: Phase 1–6 complete.** Repo layout, FastAPI backend skeleton,
 > SQLAlchemy models, initial Alembic migration, **authentication** (Argon2id,
 > JWT access/refresh, RBAC, login rate limiting), the **read endpoints**
-> (production lines, part numbers, materials + stock), and the **production
-> request endpoints** (create / list mine / cancel / receive — team_leader
-> only). Warehouse queue + scan come in Phase 6.
+> (production lines, part numbers, materials + stock), the **production request
+> endpoints** (create / list mine / cancel / receive — team_leader), and the
+> **warehouse endpoints** (queue + concurrency-safe scan — logistics).
+> Sentry + `/health` + error handlers come in Phase 7.
 >
 > **Database:** runs natively on a local **SQLite** file (`backend/feeding.db`)
 > — no Docker, no DB server. The code is database-agnostic; switching to SQL
@@ -198,6 +199,33 @@ curl.exe -s "http://localhost:8000/requests/mine" -H "Authorization: Bearer $tok
 curl.exe -s "http://localhost:8000/requests/mine?status=SENT" -H "Authorization: Bearer $tok"
 ```
 
+## Warehouse / logistics (Phase 6)
+
+logistics role only.
+
+- `GET /warehouse/queue?line_id=` — open (`SENT`) request lines (optionally for
+  one production line), each with material, quantity requested, and current
+  stock — the `v_open_requests` view logic.
+- `POST /warehouse/scan` — body `material_code` + `storage_unit`. Claims the
+  oldest open line for that material and marks it `IN_PROGRESS`, recording
+  `prepared_by` / `storage_unit` / `prepared_at`.
+
+**Concurrency guard:** the scan claims the line with a single conditional
+`UPDATE ... WHERE status='SENT' ... RETURNING` and checks rows-affected. If two
+scans race, exactly one wins; the other gets a clean `409` ("already prepared")
+— never a double-fulfillment. Correct on SQLite (with `busy_timeout`) and on SQL
+Server, no `SELECT ... FOR UPDATE`. Unknown material → `404`.
+
+PowerShell (`curl.exe`, one line each):
+
+```powershell
+$lg = (curl.exe -s -X POST http://localhost:8000/auth/login -H "Content-Type: application/json" -d '{"personnel_id":"9001","password":"Logistics#1"}' | ConvertFrom-Json).access_token
+curl.exe -s "http://localhost:8000/warehouse/queue?line_id=1" -H "Authorization: Bearer $lg"
+curl.exe -s -X POST http://localhost:8000/warehouse/scan -H "Authorization: Bearer $lg" -H "Content-Type: application/json" -d '{"material_code":"50025804","storage_unit":"A-01"}'
+```
+
+(The queue needs `SENT` lines — create a request as a team_leader first.)
+
 ## Switching to SQL Server later
 
 1. Install a driver:  `pip install pyodbc`
@@ -220,5 +248,4 @@ pytest              # tests (both suites here need no database)
 
 ## Not built yet (next phases)
 
-Phase 6 warehouse queue + scan (concurrency guard) · Phase 7 Sentry + `/health`
-+ error handlers · frontend · CI.
+Phase 7 Sentry + `/health` + consistent error handlers · frontend · CI.

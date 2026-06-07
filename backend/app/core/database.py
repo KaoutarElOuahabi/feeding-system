@@ -44,12 +44,18 @@ engine = create_engine(
 
 
 @event.listens_for(engine, "connect")
-def _enable_sqlite_fk(dbapi_connection: object, _record: object) -> None:
-    """SQLite ignores foreign keys (incl. ON DELETE CASCADE) unless enabled per
-    connection. No-op on every other dialect."""
+def _configure_sqlite(dbapi_connection: object, _record: object) -> None:
+    """Per-connection SQLite setup (no-op on every other dialect):
+
+    - foreign_keys=ON: SQLite ignores FKs (incl. ON DELETE CASCADE) otherwise.
+    - busy_timeout: make a connection wait for a write lock instead of failing
+      immediately with "database is locked" — needed for the warehouse scan
+      concurrency guard to serialize cleanly.
+    """
     if engine.dialect.name == "sqlite":
         cursor = dbapi_connection.cursor()  # type: ignore[attr-defined]
         cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=5000")
         cursor.close()
 
 
