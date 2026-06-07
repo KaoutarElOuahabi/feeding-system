@@ -15,6 +15,7 @@ class Settings(BaseSettings):
     )
 
     app_name: str = "Feeding System API"
+    app_version: str = "0.1.0"
     environment: str = "development"
     log_level: str = "INFO"
 
