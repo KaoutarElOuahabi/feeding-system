@@ -4,11 +4,12 @@ Enterprise RM ordering & warehouse feeding application for Suprajit, modeled on
 the PRETTL PAM 360° "Feeding System". See [`PROJECT_SPEC.md`](./PROJECT_SPEC.md)
 and [`schema.sql`](./schema.sql) — they are the source of truth.
 
-> **Status: Phase 1–4 complete.** Repo layout, FastAPI backend skeleton,
+> **Status: Phase 1–5 complete.** Repo layout, FastAPI backend skeleton,
 > SQLAlchemy models, initial Alembic migration, **authentication** (Argon2id,
-> JWT access/refresh, RBAC, login rate limiting), and the **read endpoints**
-> (production lines, part numbers, materials + stock — all auth-protected).
-> Request creation and warehouse scan come in Phase 5+.
+> JWT access/refresh, RBAC, login rate limiting), the **read endpoints**
+> (production lines, part numbers, materials + stock), and the **production
+> request endpoints** (create / list mine / cancel / receive — team_leader
+> only). Warehouse queue + scan come in Phase 6.
 >
 > **Database:** runs natively on a local **SQLite** file (`backend/feeding.db`)
 > — no Docker, no DB server. The code is database-agnostic; switching to SQL
@@ -171,6 +172,32 @@ curl.exe -s "http://localhost:8000/part-numbers?line_id=1" -H "Authorization: Be
 curl.exe -s "http://localhost:8000/materials?part_number_id=1" -H "Authorization: Bearer $tok"
 ```
 
+## Production requests (Phase 5)
+
+team_leader role only. Lifecycle per line: `SENT → IN_PROGRESS → CONFIRMED`, or
+`CANCELLED` (only while `SENT`).
+
+- `POST /requests` — body: `production_line_id`, `part_number_id`, `lines[]`
+  (`material_code` + positive `quantity`). Creates a header + one `SENT` line
+  per material. Rejects non-positive quantities (422) and materials not in the
+  part number's BOM (400).
+- `GET /requests/mine?status=` — your requests with their lines (optional status
+  filter: returns requests having at least one line in that status).
+- `PATCH /request-lines/{id}/cancel` — only when `SENT`, else `409`.
+- `PATCH /request-lines/{id}/receive` — sets `CONFIRMED` + `received_at`.
+
+You may only cancel/receive lines on your own requests (else `403`). Wrong role
+→ `403`; no token → `401`.
+
+PowerShell (`curl.exe`, one line each; ids/materials come from the seed):
+
+```powershell
+$tok = (curl.exe -s -X POST http://localhost:8000/auth/login -H "Content-Type: application/json" -d '{"personnel_id":"5260","password":"TeamLeader#1"}' | ConvertFrom-Json).access_token
+curl.exe -s -X POST http://localhost:8000/requests -H "Authorization: Bearer $tok" -H "Content-Type: application/json" -d '{"production_line_id":1,"part_number_id":1,"lines":[{"material_code":"50025804","quantity":10},{"material_code":"10005307","quantity":5}]}'
+curl.exe -s "http://localhost:8000/requests/mine" -H "Authorization: Bearer $tok"
+curl.exe -s "http://localhost:8000/requests/mine?status=SENT" -H "Authorization: Bearer $tok"
+```
+
 ## Switching to SQL Server later
 
 1. Install a driver:  `pip install pyodbc`
@@ -193,6 +220,5 @@ pytest              # tests (both suites here need no database)
 
 ## Not built yet (next phases)
 
-Phase 5 request creation + Production Requests · Phase 6 warehouse queue + scan
-(concurrency guard) · Phase 7 Sentry + `/health` + error handlers · frontend ·
-CI.
+Phase 6 warehouse queue + scan (concurrency guard) · Phase 7 Sentry + `/health`
++ error handlers · frontend · CI.

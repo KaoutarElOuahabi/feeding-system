@@ -1,0 +1,160 @@
+"""Phase 5: request creation + production-side request endpoints.
+
+Reuses the `catalog` fixture: part PN-1 has BOM materials M1 (qty 2) and M2 (qty 3).
+"""
+
+from fastapi.testclient import TestClient
+
+from tests.conftest import access_token
+
+
+def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
+    return {"Authorization": f"Bearer {access_token(client, personnel_id)}"}
+
+
+def _create_request(client, catalog, lines=None, headers=None):
+    if lines is None:
+        lines = [{"material_code": "M1", "quantity": 5}]
+    if headers is None:
+        headers = _auth(client)  # pass headers={} explicitly to test the no-auth case
+    body = {
+        "production_line_id": catalog["line_active_id"],
+        "part_number_id": catalog["part_number_id"],
+        "lines": lines,
+    }
+    return client.post("/requests", json=body, headers=headers)
+
+
+def _first_line_id(client, catalog) -> int:
+    return _create_request(client, catalog).json()["lines"][0]["id"]
+
+
+# --- POST /requests ---------------------------------------------------------
+def test_create_request_requires_auth(client, seed_users, catalog):
+    # Valid body, no token -> 401 (not 422).
+    r = _create_request(client, catalog, headers={})
+    assert r.status_code == 401
+
+
+def test_create_request_forbidden_for_logistics(client, seed_users, catalog):
+    r = _create_request(client, catalog, headers=_auth(client, "9001"))
+    assert r.status_code == 403
+
+
+def test_create_request_success(client, seed_users, catalog):
+    r = _create_request(
+        client,
+        catalog,
+        lines=[
+            {"material_code": "M1", "quantity": 5},
+            {"material_code": "M2", "quantity": 3},
+        ],
+    )
+    assert r.status_code == 201
+    body = r.json()
+    assert body["part_number_id"] == catalog["part_number_id"]
+    assert body["requested_by"] is not None
+    assert len(body["lines"]) == 2
+    assert {item["material_code"] for item in body["lines"]} == {"M1", "M2"}
+    assert {item["status"] for item in body["lines"]} == {"SENT"}
+
+
+def test_create_request_rejects_material_not_in_bom(client, seed_users, catalog):
+    r = _create_request(client, catalog, lines=[{"material_code": "NOT-IN-BOM", "quantity": 1}])
+    assert r.status_code == 400
+    assert "BOM" in r.json()["detail"]
+
+
+def test_create_request_rejects_nonpositive_quantity(client, seed_users, catalog):
+    r = _create_request(client, catalog, lines=[{"material_code": "M1", "quantity": 0}])
+    assert r.status_code == 422  # schema validation (gt=0)
+
+
+def test_create_request_rejects_empty_lines(client, seed_users, catalog):
+    r = _create_request(client, catalog, lines=[])
+    assert r.status_code == 422
+
+
+# --- GET /requests/mine -----------------------------------------------------
+def test_list_mine_requires_auth(client):
+    assert client.get("/requests/mine").status_code == 401
+
+
+def test_list_mine_returns_only_my_requests(client, seed_users, catalog):
+    _create_request(client, catalog)
+    r = client.get("/requests/mine", headers=_auth(client))
+    assert r.status_code == 200
+    data = r.json()
+    assert len(data) == 1
+    assert len(data[0]["lines"]) == 1
+
+
+def test_list_mine_status_filter(client, seed_users, catalog):
+    _create_request(client, catalog)  # one SENT line
+    sent = client.get("/requests/mine?status=SENT", headers=_auth(client)).json()
+    assert len(sent) == 1
+    confirmed = client.get("/requests/mine?status=CONFIRMED", headers=_auth(client)).json()
+    assert confirmed == []
+
+
+# --- PATCH cancel -----------------------------------------------------------
+def test_cancel_sets_cancelled_when_sent(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    r = client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))
+    assert r.status_code == 200
+    assert r.json()["status"] == "CANCELLED"
+
+
+def test_cancel_rejected_when_not_sent(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))  # -> CANCELLED
+    r = client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))
+    assert r.status_code == 409
+
+
+def test_cannot_cancel_after_received(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))  # -> CONFIRMED
+    r = client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))
+    assert r.status_code == 409
+
+
+# --- PATCH receive ----------------------------------------------------------
+def test_receive_sets_confirmed_and_timestamp(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    r = client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
+    assert r.status_code == 200
+    body = r.json()
+    assert body["status"] == "CONFIRMED"
+    assert body["received_at"] is not None
+
+
+def test_receive_rejected_when_already_confirmed(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
+    r = client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
+    assert r.status_code == 409
+
+
+# --- auth / role / ownership on PATCH ---------------------------------------
+def test_patch_requires_auth(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    assert client.patch(f"/request-lines/{line_id}/cancel").status_code == 401
+
+
+def test_patch_forbidden_for_logistics(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    r = client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client, "9001"))
+    assert r.status_code == 403
+
+
+def test_cannot_modify_another_users_line(client, seed_users, catalog, make_user):
+    line_id = _first_line_id(client, catalog)  # owned by 5260
+    make_user("5261", "team_leader")
+    r = client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client, "5261"))
+    assert r.status_code == 403
+
+
+def test_patch_missing_line_returns_404(client, seed_users):
+    r = client.patch("/request-lines/999999/cancel", headers=_auth(client))
+    assert r.status_code == 404

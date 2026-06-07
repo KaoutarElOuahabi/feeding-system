@@ -148,6 +148,29 @@ def catalog() -> dict[str, int]:
         db.close()
 
 
+@pytest.fixture
+def make_user():
+    """Factory to create an extra user; returns the personnel_id."""
+
+    def _make(personnel_id: str, role: str, password: str = TEST_PASSWORD) -> str:
+        db = _TestingSession()
+        try:
+            db.add(
+                User(
+                    personnel_id=personnel_id,
+                    full_name=f"User {personnel_id}",
+                    role=role,
+                    password_hash=hash_password(password),
+                )
+            )
+            db.commit()
+        finally:
+            db.close()
+        return personnel_id
+
+    return _make
+
+
 def login(client: TestClient, personnel_id: str, password: str):
     return client.post(
         "/auth/login", json={"personnel_id": personnel_id, "password": password}

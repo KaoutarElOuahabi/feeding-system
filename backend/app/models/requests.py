@@ -6,6 +6,7 @@ The request-line lifecycle (status lives on the line):
 
 from datetime import datetime
 from decimal import Decimal
+from enum import StrEnum
 
 from sqlalchemy import (
     CheckConstraint,
@@ -18,9 +19,18 @@ from sqlalchemy import (
     func,
     text,
 )
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
+
+
+class RequestLineStatus(StrEnum):
+    """Lifecycle of a request line: SENT -> IN_PROGRESS -> CONFIRMED, or CANCELLED."""
+
+    SENT = "SENT"
+    IN_PROGRESS = "IN_PROGRESS"
+    CONFIRMED = "CONFIRMED"
+    CANCELLED = "CANCELLED"
 
 
 class Request(Base):
@@ -36,6 +46,12 @@ class Request(Base):
         DateTime, nullable=False, server_default=func.now()
     )
     note: Mapped[str | None] = mapped_column(Text)
+
+    lines: Mapped[list["RequestLine"]] = relationship(
+        back_populates="request",
+        cascade="all, delete-orphan",
+        order_by="RequestLine.id",
+    )
 
 
 class RequestLine(Base):
@@ -60,6 +76,8 @@ class RequestLine(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
+
+    request: Mapped["Request"] = relationship(back_populates="lines")
 
     __table_args__ = (
         CheckConstraint("quantity > 0", name="quantity_positive"),
