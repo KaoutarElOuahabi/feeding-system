@@ -4,10 +4,11 @@ Enterprise RM ordering & warehouse feeding application for Suprajit, modeled on
 the PRETTL PAM 360° "Feeding System". See [`PROJECT_SPEC.md`](./PROJECT_SPEC.md)
 and [`schema.sql`](./schema.sql) — they are the source of truth.
 
-> **Status: Phase 1–3 complete.** Repo layout, FastAPI backend skeleton,
-> SQLAlchemy models, initial Alembic migration, and **authentication**
-> (Argon2id, JWT access/refresh, RBAC, login rate limiting). **No business
-> endpoints yet** (lines / requests / warehouse) — those come in Phase 4+.
+> **Status: Phase 1–4 complete.** Repo layout, FastAPI backend skeleton,
+> SQLAlchemy models, initial Alembic migration, **authentication** (Argon2id,
+> JWT access/refresh, RBAC, login rate limiting), and the **read endpoints**
+> (production lines, part numbers, materials + stock — all auth-protected).
+> Request creation and warehouse scan come in Phase 5+.
 >
 > **Database:** runs natively on a local **SQLite** file (`backend/feeding.db`)
 > — no Docker, no DB server. The code is database-agnostic; switching to SQL
@@ -152,6 +153,24 @@ curl -s -X POST http://localhost:8000/auth/refresh \
 A wrong password, missing/invalid token, or expired token returns `401`; a
 valid token with the wrong role returns `403`.
 
+## Read endpoints (Phase 4)
+
+All require a Bearer token (any role). After seeding:
+
+- `GET /production-lines` — active production lines
+- `GET /part-numbers?line_id=<id>` — part numbers for a line
+- `GET /materials?part_number_id=<id>` — BOM materials with aggregated current
+  stock (`qty_in_stock` summed across storage locations; `0` / `null` when none)
+
+PowerShell (uses `curl.exe`, not the `curl` alias; each is one line):
+
+```powershell
+$tok = (curl.exe -s -X POST http://localhost:8000/auth/login -H "Content-Type: application/json" -d '{"personnel_id":"5260","password":"TeamLeader#1"}' | ConvertFrom-Json).access_token
+curl.exe -s http://localhost:8000/production-lines -H "Authorization: Bearer $tok"
+curl.exe -s "http://localhost:8000/part-numbers?line_id=1" -H "Authorization: Bearer $tok"
+curl.exe -s "http://localhost:8000/materials?part_number_id=1" -H "Authorization: Bearer $tok"
+```
+
 ## Switching to SQL Server later
 
 1. Install a driver:  `pip install pyodbc`
@@ -174,7 +193,6 @@ pytest              # tests (both suites here need no database)
 
 ## Not built yet (next phases)
 
-Phase 4 read endpoints (lines, part numbers, materials + stock) · Phase 5
-request creation + Production Requests · Phase 6 warehouse queue + scan
+Phase 5 request creation + Production Requests · Phase 6 warehouse queue + scan
 (concurrency guard) · Phase 7 Sentry + `/health` + error handlers · frontend ·
 CI.

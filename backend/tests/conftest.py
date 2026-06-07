@@ -11,6 +11,8 @@ import pytest
 from app.core.database import Base, get_db
 from app.core.security import hash_password, require_role
 from app.main import app
+from app.models.master_data import Bom, Material, PartNumber, ProductionLine
+from app.models.stock import Stock
 from app.models.users import User
 from fastapi import Depends
 from fastapi.testclient import TestClient
@@ -94,6 +96,56 @@ def seed_users() -> dict[str, str]:
     finally:
         db.close()
     return {role: pid for pid, _name, role in rows}
+
+
+@pytest.fixture
+def catalog() -> dict[str, int]:
+    """Insert a small known catalog; returns ids for assertions.
+
+    - one active line ("Line A") with one part number ("PN-1")
+    - one inactive line ("Line Z") with no part numbers
+    - material M1 with two stock rows (10 + 5 -> 15), M2 with no stock
+    - BOM: PN-1 -> M1 (qty 2), M2 (qty 3)
+    """
+    db = _TestingSession()
+    try:
+        line_a = ProductionLine(name="Line A", is_active=True)
+        line_z = ProductionLine(name="Line Z", is_active=False)
+        db.add_all([line_a, line_z])
+        db.flush()
+
+        part = PartNumber(
+            part_number="PN-1", production_line_id=line_a.id, description="Test part"
+        )
+        db.add(part)
+        db.flush()
+
+        db.add_all(
+            [
+                Material(material_code="M1", description="Material one"),
+                Material(material_code="M2", description="Material two (no stock)"),
+            ]
+        )
+        db.add_all(
+            [
+                Bom(part_number_id=part.id, material_code="M1", qty_per_unit=2),
+                Bom(part_number_id=part.id, material_code="M2", qty_per_unit=3),
+            ]
+        )
+        db.add_all(
+            [
+                Stock(material_code="M1", storage_type="211", storage_bin="A-01", quantity=10),
+                Stock(material_code="M1", storage_type="211", storage_bin="A-02", quantity=5),
+            ]
+        )
+        db.commit()
+        return {
+            "line_active_id": line_a.id,
+            "line_inactive_id": line_z.id,
+            "part_number_id": part.id,
+        }
+    finally:
+        db.close()
 
 
 def login(client: TestClient, personnel_id: str, password: str):

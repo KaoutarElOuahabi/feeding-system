@@ -15,7 +15,7 @@ from slowapi.middleware import SlowAPIMiddleware
 from app.core.config import settings
 from app.core.logging import RequestIDMiddleware, configure_logging
 from app.core.rate_limit import limiter
-from app.routers import auth, users
+from app.routers import auth, lines, materials, part_numbers, users
 
 
 def create_app() -> FastAPI:
@@ -39,9 +39,12 @@ def create_app() -> FastAPI:
     app.add_middleware(RequestIDMiddleware)
 
     # Routers. More are registered in later phases:
-    #   lines, part_numbers, materials, requests, warehouse, health.
+    #   requests, warehouse, health.
     app.include_router(auth.router)
     app.include_router(users.router)
+    app.include_router(lines.router)
+    app.include_router(part_numbers.router)
+    app.include_router(materials.router)
 
     @app.get("/", tags=["meta"])
     def root() -> dict[str, str]:
