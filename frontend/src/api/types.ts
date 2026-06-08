@@ -14,3 +14,64 @@ export interface TokenResponse {
   refresh_token: string;
   token_type: string;
 }
+
+// ---- Catalog / master data ----
+
+export interface ProductionLine {
+  id: number;
+  name: string;
+  is_active: boolean;
+}
+
+export interface PartNumber {
+  id: number;
+  part_number: string;
+  production_line_id: number;
+  description: string | null;
+}
+
+export interface MaterialStock {
+  material_code: string;
+  description: string | null;
+  qty_per_unit: number | null;
+  qty_in_stock: number; // summed across all storage locations (0 if none)
+  stock_last_updated: string | null;
+}
+
+// ---- Requests ----
+
+export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'CONFIRMED' | 'CANCELLED';
+
+export interface RequestLine {
+  id: number;
+  request_id: number;
+  material_code: string;
+  quantity: number;
+  status: RequestLineStatus;
+  storage_unit: string | null;
+  prepared_at: string | null;
+  received_at: string | null;
+  created_at: string;
+}
+
+export interface ProductionRequest {
+  id: number;
+  production_line_id: number;
+  part_number_id: number | null;
+  requested_by: number;
+  note: string | null;
+  created_at: string;
+  lines: RequestLine[];
+}
+
+export interface RequestLineCreate {
+  material_code: string;
+  quantity: number;
+}
+
+export interface RequestCreate {
+  production_line_id: number;
+  part_number_id: number;
+  note?: string | null;
+  lines: RequestLineCreate[];
+}
