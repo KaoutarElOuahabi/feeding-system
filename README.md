@@ -4,13 +4,15 @@ Enterprise RM ordering & warehouse feeding application for Suprajit, modeled on
 the PRETTL PAM 360° "Feeding System". See [`PROJECT_SPEC.md`](./PROJECT_SPEC.md)
 and [`schema.sql`](./schema.sql) — they are the source of truth.
 
-> **Status: Phase 1–6 complete.** Repo layout, FastAPI backend skeleton,
-> SQLAlchemy models, initial Alembic migration, **authentication** (Argon2id,
+> **Status: backend Phases 1–7 complete; frontend scaffolded (Phase 8).**
+> FastAPI backend with SQLAlchemy models + Alembic, **authentication** (Argon2id,
 > JWT access/refresh, RBAC, login rate limiting), the **read endpoints**
 > (production lines, part numbers, materials + stock), the **production request
-> endpoints** (create / list mine / cancel / receive — team_leader), and the
-> **warehouse endpoints** (queue + concurrency-safe scan — logistics).
-> Sentry + `/health` + error handlers come in Phase 7.
+> endpoints** (create / list mine / cancel / receive — team_leader), the
+> **warehouse endpoints** (queue + concurrency-safe scan — logistics), a
+> **`/health`** endpoint, and consistent `{detail, code}` error responses. The
+> **React frontend** (`frontend/`) is scaffolded with routing, auth, theme, nav,
+> and a working Login page. (Sentry and the remaining UI pages are later phases.)
 >
 > **Database:** runs natively on a local **SQLite** file (`backend/feeding.db`)
 > — no Docker, no DB server. The code is database-agnostic; switching to SQL
@@ -23,18 +25,20 @@ and [`schema.sql`](./schema.sql) — they are the source of truth.
 ```
 feeding-system/
 ├─ .env.example            # copy to .env (gitignored)
-└─ backend/
-   ├─ pyproject.toml       # deps + Ruff + pytest config
-   ├─ alembic.ini
-   ├─ alembic/             # env.py + versions/0001_initial_schema.py
-   ├─ app/
-   │  ├─ main.py           # app factory, CORS + request-id + rate-limit, routers
-   │  ├─ core/             # config, database, logging, security, rate_limit
-   │  ├─ models/           # SQLAlchemy models matching schema.sql
-   │  ├─ schemas/          # Pydantic request/response models (auth, user)
-   │  └─ routers/          # auth (login/refresh), users (/me)
-   ├─ scripts/            # seed_users.py (test users; not a migration)
-   └─ tests/               # pytest (auth + smoke; isolated in-memory DB)
+├─ backend/
+│  ├─ pyproject.toml       # deps + Ruff + pytest config
+│  ├─ alembic/             # env.py + versions/0001_initial_schema.py
+│  ├─ app/
+│  │  ├─ main.py           # app factory, middleware, error handlers, routers
+│  │  ├─ core/             # config, database, logging, security, rate_limit, errors
+│  │  ├─ models/           # SQLAlchemy models matching schema.sql
+│  │  ├─ schemas/          # Pydantic request/response models
+│  │  ├─ routers/          # health, auth, users, lines, part_numbers, materials, requests, warehouse
+│  │  └─ services/         # request + warehouse business logic
+│  ├─ scripts/             # seed_users.py (users + sample catalog; not a migration)
+│  └─ tests/               # pytest (isolated in-memory DB + a threaded concurrency test)
+└─ frontend/               # Vite + React + TS + MUI (see frontend/README.md)
+   └─ src/                 # api, auth, components, pages (Login built; rest scaffolded)
 ```
 
 ## Run it natively (SQLite)
@@ -84,14 +88,28 @@ uvicorn app.main:app --reload
 Verify it's alive:
 
 ```bash
-curl http://localhost:8000/        # -> {"service":"Feeding System API","status":"ok"}
+curl http://localhost:8000/health   # -> {"service":"...","version":"0.1.0","db":"ok"}
 ```
 
-Interactive API docs (currently just the temporary root route):
-**http://localhost:8000/docs**
+Interactive API docs: **http://localhost:8000/docs**
 
-> The root `/` route is a temporary boot check. The real `/health` endpoint is
-> added in Phase 7.
+> Every error response has a consistent shape: `{"detail": "...", "code": "..."}`
+> (e.g. `code: "unauthorized"`, `"forbidden"`, `"not_found"`, `"conflict"`,
+> `"validation_error"`, `"rate_limited"`).
+
+## Frontend
+
+A scaffolded React app lives in [`frontend/`](./frontend) (Vite + React + TS +
+MUI + TanStack Query + React Router + axios + dnd-kit). It needs **Node.js 18+**
+(not yet installed on this machine). Run the backend first, then:
+
+```bash
+cd frontend
+npm install
+npm run dev          # http://localhost:5173 (proxies /api -> :8000)
+```
+
+See [`frontend/README.md`](./frontend/README.md) for details and seeded logins.
 
 ## Database migrations
 
@@ -248,4 +266,6 @@ pytest              # tests (both suites here need no database)
 
 ## Not built yet (next phases)
 
-Phase 7 Sentry + `/health` + consistent error handlers · frontend · CI.
+Sentry wiring · frontend pages (Production New drag UI, Production Requests,
+Warehouse Prep) · GitHub Actions CI + pre-commit · Dockerized deploy ·
+`ingest_lt10.py` wired to Task Scheduler.
