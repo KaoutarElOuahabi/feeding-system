@@ -24,8 +24,16 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
-def get_queue(db: Session, line_id: int | None = None) -> list[WarehouseQueueItem]:
-    """Open (SENT) request lines with current aggregated stock — v_open_requests logic."""
+def get_queue(
+    db: Session,
+    line_id: int | None = None,
+    status: RequestLineStatus = RequestLineStatus.SENT,
+) -> list[WarehouseQueueItem]:
+    """Request lines with current aggregated stock, filtered by status.
+
+    Defaults to SENT (the open preparation queue); pass IN_PROGRESS to see what's
+    already been prepared, or CONFIRMED for history.
+    """
     stock_summary = (
         select(
             Stock.material_code.label("material_code"),
@@ -54,7 +62,7 @@ def get_queue(db: Session, line_id: int | None = None) -> list[WarehouseQueueIte
         .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
         .join(Material, Material.material_code == RequestLine.material_code)
         .outerjoin(stock_summary, stock_summary.c.material_code == RequestLine.material_code)
-        .where(RequestLine.status == RequestLineStatus.SENT)
+        .where(RequestLine.status == status)
         .order_by(Request.created_at, RequestLine.id)
     )
     if line_id is not None:

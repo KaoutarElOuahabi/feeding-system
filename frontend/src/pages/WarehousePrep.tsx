@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -89,23 +89,19 @@ export function WarehousePrep() {
   });
 
   const queueQuery = useQuery({
-    queryKey: ['warehouse-queue', committedLineId],
+    queryKey: ['warehouse-queue', committedLineId, committedStatus],
     enabled: submitted,
     refetchInterval: REFRESH_INTERVAL_MS,
     queryFn: async () => {
-      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/queue', {
-        params: committedLineId === '' ? undefined : { line_id: committedLineId },
-      });
+      const params: Record<string, string | number> = { status: committedStatus };
+      if (committedLineId !== '') params.line_id = committedLineId;
+      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/queue', { params });
       return data;
     },
   });
 
-  // The queue endpoint returns only open (SENT) lines; the status dropdown
-  // narrows the displayed rows accordingly.
-  const rows = useMemo(
-    () => (queueQuery.data ?? []).filter((item) => item.status === committedStatus),
-    [queueQuery.data, committedStatus],
-  );
+  // The backend already filters by the committed status; show what it returns.
+  const rows = queueQuery.data ?? [];
 
   const scanMutation = useMutation({
     mutationFn: async (payload: { material_code: string; storage_unit: string }) => {

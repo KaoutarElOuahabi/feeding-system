@@ -57,6 +57,44 @@ def test_queue_returns_sent_lines_with_stock(client, seed_users, catalog):
     assert by_code["M1"]["production_line_id"] == catalog["line_active_id"]
 
 
+def test_queue_status_filter(client, seed_users, catalog):
+    """Queue defaults to SENT but respects ?status= for other lifecycle states."""
+    _create_request_as_tl(client, catalog, ["M1", "M2"])
+    line = catalog["line_active_id"]
+    logistics = _auth(client, "9001")
+
+    # Default (no status param) -> SENT lines.
+    default_q = client.get(f"/warehouse/queue?line_id={line}", headers=logistics).json()
+    assert {i["material_code"] for i in default_q} == {"M1", "M2"}
+    assert all(i["status"] == "SENT" for i in default_q)
+
+    # Prepare M1 -> it becomes IN_PROGRESS.
+    client.post(
+        "/warehouse/scan",
+        json={"material_code": "M1", "storage_unit": "BIN-1"},
+        headers=logistics,
+    )
+
+    # ?status=SENT now returns only M2.
+    sent = client.get(
+        f"/warehouse/queue?line_id={line}&status=SENT", headers=logistics
+    ).json()
+    assert {i["material_code"] for i in sent} == {"M2"}
+
+    # ?status=IN_PROGRESS returns the prepared M1 (what logistics already did).
+    in_progress = client.get(
+        f"/warehouse/queue?line_id={line}&status=IN_PROGRESS", headers=logistics
+    ).json()
+    assert {i["material_code"] for i in in_progress} == {"M1"}
+    assert all(i["status"] == "IN_PROGRESS" for i in in_progress)
+
+    # ?status=CONFIRMED is empty (nothing received yet).
+    confirmed = client.get(
+        f"/warehouse/queue?line_id={line}&status=CONFIRMED", headers=logistics
+    ).json()
+    assert confirmed == []
+
+
 # --- /warehouse/scan --------------------------------------------------------
 def test_scan_requires_auth(client):
     r = client.post("/warehouse/scan", json={"material_code": "M1", "storage_unit": "B1"})
