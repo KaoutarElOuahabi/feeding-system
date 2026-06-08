@@ -1,8 +1,17 @@
-"""Phase 4 read endpoints: production-lines, part-numbers, materials."""
+"""Phase 4 read endpoints: production-lines, part-numbers, materials.
+
+Phase 11 adds /daily-plan/today.
+"""
+
+from datetime import UTC, datetime
 
 from fastapi.testclient import TestClient
 
-from tests.conftest import access_token
+from app.models.master_data import DailyPlan
+from app.models.requests import Request, RequestLine, RequestLineStatus
+from app.models.users import User
+from tests.conftest import TEST_PASSWORD, _TestingSession, access_token
+from app.core.security import hash_password
 
 
 def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
@@ -75,3 +84,121 @@ def test_materials_returns_bom_with_aggregated_stock(client, seed_users, catalog
     assert by_code["M2"]["qty_in_stock"] == 0.0
     assert by_code["M2"]["qty_per_unit"] == 3.0
     assert by_code["M2"]["stock_last_updated"] is None
+
+
+# --- /daily-plan/today ------------------------------------------------------
+def test_daily_plan_requires_auth(client):
+    assert client.get("/daily-plan/today?line_id=1").status_code == 401
+
+
+def test_daily_plan_requires_line_id(client, seed_users):
+    r = client.get("/daily-plan/today", headers=_auth(client))
+    assert r.status_code == 422  # missing required query param
+
+
+def test_daily_plan_today_computes_remaining(client, seed_users, catalog):
+    """needed - (today's non-cancelled requests) = remaining (floored at 0)."""
+    line_id = catalog["line_active_id"]
+    part_id = catalog["part_number_id"]
+
+    db = _TestingSession()
+    try:
+        today = datetime.now(UTC).date()
+        # Plan: M1 needs 100, M2 needs 50.
+        db.add_all(
+            [
+                DailyPlan(
+                    plan_date=today,
+                    production_line_id=line_id,
+                    material_code="M1",
+                    qty_needed_today=100,
+                ),
+                DailyPlan(
+                    plan_date=today,
+                    production_line_id=line_id,
+                    material_code="M2",
+                    qty_needed_today=50,
+                ),
+            ]
+        )
+        requester = User(
+            personnel_id="7777",
+            full_name="Requester",
+            role="team_leader",
+            password_hash=hash_password(TEST_PASSWORD),
+        )
+        db.add(requester)
+        db.flush()
+
+        # Today's request on this line: 30 of M1 (SENT, counts) and a CANCELLED
+        # 40 of M1 (must NOT count). M2 has no requests today.
+        request = Request(
+            production_line_id=line_id,
+            part_number_id=part_id,
+            requested_by=requester.id,
+        )
+        request.lines.append(
+            RequestLine(material_code="M1", quantity=30, status=RequestLineStatus.SENT)
+        )
+        request.lines.append(
+            RequestLine(
+                material_code="M1", quantity=40, status=RequestLineStatus.CANCELLED
+            )
+        )
+        db.add(request)
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.get(f"/daily-plan/today?line_id={line_id}", headers=_auth(client))
+    assert r.status_code == 200
+    by_code = {item["material_code"]: item for item in r.json()}
+
+    assert set(by_code) == {"M1", "M2"}
+    # M1: 30 requested (cancelled 40 excluded), 100 - 30 = 70 remaining.
+    assert by_code["M1"]["qty_needed_today"] == 100.0
+    assert by_code["M1"]["qty_requested_today"] == 30.0
+    assert by_code["M1"]["qty_remaining"] == 70.0
+    # M2: nothing requested today.
+    assert by_code["M2"]["qty_requested_today"] == 0.0
+    assert by_code["M2"]["qty_remaining"] == 50.0
+
+
+def test_daily_plan_remaining_never_negative(client, seed_users, catalog):
+    line_id = catalog["line_active_id"]
+    part_id = catalog["part_number_id"]
+
+    db = _TestingSession()
+    try:
+        today = datetime.now(UTC).date()
+        db.add(
+            DailyPlan(
+                plan_date=today,
+                production_line_id=line_id,
+                material_code="M1",
+                qty_needed_today=10,
+            )
+        )
+        requester = User(
+            personnel_id="7778",
+            full_name="Requester2",
+            role="team_leader",
+            password_hash=hash_password(TEST_PASSWORD),
+        )
+        db.add(requester)
+        db.flush()
+        request = Request(production_line_id=line_id, part_number_id=part_id, requested_by=requester.id)
+        # Requested 25 against a plan of 10 -> remaining floored at 0.
+        request.lines.append(
+            RequestLine(material_code="M1", quantity=25, status=RequestLineStatus.SENT)
+        )
+        db.add(request)
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.get(f"/daily-plan/today?line_id={line_id}", headers=_auth(client))
+    assert r.status_code == 200
+    item = r.json()[0]
+    assert item["qty_requested_today"] == 25.0
+    assert item["qty_remaining"] == 0.0

@@ -38,6 +38,13 @@ export interface MaterialStock {
   stock_last_updated: string | null;
 }
 
+export interface DailyPlanItem {
+  material_code: string;
+  qty_needed_today: number;
+  qty_requested_today: number;
+  qty_remaining: number; // max(needed - requested, 0)
+}
+
 // ---- Requests ----
 
 export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'CONFIRMED' | 'CANCELLED';

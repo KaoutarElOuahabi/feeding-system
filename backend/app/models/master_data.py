@@ -2,14 +2,18 @@
 production lines, part numbers, materials, and the bill of materials.
 """
 
+from datetime import date, datetime
 from decimal import Decimal
 
 from sqlalchemy import (
     Boolean,
+    Date,
+    DateTime,
     ForeignKey,
     Numeric,
     String,
     UniqueConstraint,
+    func,
     text,
     true,
 )
@@ -64,3 +68,31 @@ class Bom(Base):
     )
 
     __table_args__ = (UniqueConstraint("part_number_id", "material_code"),)
+
+
+class DailyPlan(Base):
+    """Per-line daily demand: how much of each material is needed on a given day.
+
+    Used by the production screen to cap requests against the day's plan
+    (remaining = needed - already requested today).
+    """
+
+    __tablename__ = "daily_plan"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    plan_date: Mapped[date] = mapped_column(Date, nullable=False)
+    production_line_id: Mapped[int] = mapped_column(
+        ForeignKey("production_lines.id"), nullable=False
+    )
+    material_code: Mapped[str] = mapped_column(
+        ForeignKey("materials.material_code"), nullable=False
+    )
+    qty_needed_today: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    # One plan row per material per line per day.
+    __table_args__ = (
+        UniqueConstraint("plan_date", "production_line_id", "material_code"),
+    )

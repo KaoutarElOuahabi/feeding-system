@@ -13,13 +13,14 @@ Idempotent: rows are matched by their natural keys and left untouched if present
 
 import pathlib
 import sys
+from datetime import UTC, datetime
 
 # Make the app package importable when run as a plain script.
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent.parent))
 
 from app.core.database import SessionLocal
 from app.core.security import hash_password
-from app.models.master_data import Bom, Material, PartNumber, ProductionLine
+from app.models.master_data import Bom, DailyPlan, Material, PartNumber, ProductionLine
 from app.models.stock import Stock
 from app.models.users import User
 from sqlalchemy import select
@@ -84,6 +85,18 @@ STOCK = {
     "50025900": [("981", "AUDIT-1", 40)],
 }
 
+# Today's plan: (line_name, material_code, qty_needed_today).
+# 50025900 is seeded at 0 on purpose so the "Daily limit reached" state is
+# visible out of the box (nothing more may be requested for it today).
+DAILY_PLAN = [
+    ("Antolin Sun-Visor", "50025804", 200),
+    ("Antolin Sun-Visor", "10005307", 120),
+    ("Antolin Sun-Visor", "10005308", 80),
+    ("Antolin Sun-Visor", "50025900", 0),
+    ("Audi DS", "10005307", 60),
+    ("Audi DS", "10006001", 240),
+]
+
 
 def _get_or_create(db: Session, model, defaults: dict | None = None, **filters):
     obj = db.scalar(select(model).filter_by(**filters))
@@ -116,7 +129,14 @@ def seed_users(db: Session) -> tuple[list[dict], list[str]]:
 
 
 def seed_catalog(db: Session) -> dict[str, int]:
-    counts = {"lines": 0, "materials": 0, "part_numbers": 0, "bom": 0, "stock": 0}
+    counts = {
+        "lines": 0,
+        "materials": 0,
+        "part_numbers": 0,
+        "bom": 0,
+        "stock": 0,
+        "daily_plan": 0,
+    }
 
     lines: dict[str, ProductionLine] = {}
     for name in PRODUCTION_LINES:
@@ -162,6 +182,19 @@ def seed_catalog(db: Session) -> dict[str, int]:
                 defaults={"quantity": qty},
             )
             counts["stock"] += int(created)
+
+    # Today's plan (UTC day, matching how request timestamps are stored).
+    today = datetime.now(UTC).date()
+    for line_name, material_code, qty_needed in DAILY_PLAN:
+        _, created = _get_or_create(
+            db,
+            DailyPlan,
+            plan_date=today,
+            production_line_id=lines[line_name].id,
+            material_code=material_code,
+            defaults={"qty_needed_today": qty_needed},
+        )
+        counts["daily_plan"] += int(created)
 
     return counts
 

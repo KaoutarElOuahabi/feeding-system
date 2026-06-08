@@ -1,16 +1,6 @@
 import { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  DndContext,
-  DragOverlay,
-  PointerSensor,
-  useDraggable,
-  useDroppable,
-  useSensor,
-  useSensors,
-} from '@dnd-kit/core';
-import type { DragEndEvent, DragStartEvent } from '@dnd-kit/core';
-import {
   Alert,
   Box,
   Button,
@@ -31,13 +21,15 @@ import {
 } from '@mui/material';
 import type { SelectChangeEvent } from '@mui/material';
 import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
+import BlockIcon from '@mui/icons-material/Block';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
+import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
 import SendIcon from '@mui/icons-material/Send';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type {
+  DailyPlanItem,
   MaterialStock,
   PartNumber,
   ProductionLine,
@@ -47,8 +39,6 @@ import type {
 
 // Stock below this (but above zero) is flagged "low" (amber).
 const LOW_STOCK_THRESHOLD = 10;
-
-const DROPPABLE_ID = 'request-materials';
 
 type StockLevel = 'zero' | 'low' | 'ok';
 
@@ -95,50 +85,46 @@ function StockDot({ level }: { level: StockLevel }) {
   );
 }
 
-/** A draggable + clickable material row in the left (available) panel. */
+/** A material row in the left (available) panel — added via the Add button. */
 function AvailableMaterialCard({
   material,
+  plan,
+  limitReached,
   added,
   onAdd,
 }: {
   material: MaterialStock;
+  plan: DailyPlanItem | undefined;
+  limitReached: boolean;
   added: boolean;
   onAdd: () => void;
 }) {
-  const { attributes, listeners, setNodeRef, isDragging } = useDraggable({
-    id: `mat-${material.material_code}`,
-    data: { material },
-    disabled: added,
-  });
+  const disabled = added || limitReached;
   const level = stockLevel(material.qty_in_stock);
 
   return (
     <Paper
-      ref={setNodeRef}
       variant="outlined"
       sx={{
         p: 1.5,
         display: 'flex',
         alignItems: 'center',
-        gap: 1,
-        opacity: isDragging ? 0.4 : added ? 0.5 : 1,
-        bgcolor: added ? 'action.hover' : 'background.paper',
+        gap: 1.5,
+        opacity: disabled ? 0.6 : 1,
+        bgcolor: disabled ? 'action.hover' : 'background.paper',
       }}
     >
-      <Box
-        {...listeners}
-        {...attributes}
-        sx={{
-          display: 'flex',
-          alignItems: 'center',
-          cursor: added ? 'default' : 'grab',
-          color: 'text.disabled',
-          touchAction: 'none',
-        }}
-      >
-        <DragIndicatorIcon fontSize="small" />
-      </Box>
-      <StockDot level={level} />
+      {limitReached ? (
+        <Chip
+          icon={<BlockIcon />}
+          label="Daily limit reached"
+          size="small"
+          color="error"
+          variant="outlined"
+        />
+      ) : (
+        <StockDot level={level} />
+      )}
       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
         <Typography variant="body2" fontWeight={600} noWrap>
           {material.material_code}
@@ -149,14 +135,32 @@ function AvailableMaterialCard({
         <Typography variant="caption" sx={{ color: STOCK_COLOR[level] }}>
           Stock: {material.qty_in_stock}
         </Typography>
+        {plan ? (
+          <Typography variant="caption" color="text.secondary" display="block">
+            Today — needed {plan.qty_needed_today} · requested {plan.qty_requested_today} ·{' '}
+            <Box
+              component="span"
+              sx={{ fontWeight: 600, color: limitReached ? 'error.main' : 'text.primary' }}
+            >
+              remaining {plan.qty_remaining}
+            </Box>
+          </Typography>
+        ) : (
+          <Typography variant="caption" color="text.disabled" display="block">
+            Not in today&apos;s plan
+          </Typography>
+        )}
       </Box>
-      <Tooltip title={added ? 'Already added' : 'Add to request'}>
-        <span>
-          <IconButton color="primary" size="small" onClick={onAdd} disabled={added}>
-            <AddCircleOutlineIcon />
-          </IconButton>
-        </span>
-      </Tooltip>
+      <Button
+        variant={added ? 'outlined' : 'contained'}
+        size="small"
+        startIcon={<AddCircleOutlineIcon />}
+        onClick={onAdd}
+        disabled={disabled}
+        sx={{ flexShrink: 0, minWidth: 96 }}
+      >
+        {added ? 'Added' : 'Add'}
+      </Button>
     </Paper>
   );
 }
@@ -167,10 +171,7 @@ export function ProductionNew() {
   const [lineId, setLineId] = useState<number | ''>('');
   const [partId, setPartId] = useState<number | ''>('');
   const [selected, setSelected] = useState<SelectedMaterial[]>([]);
-  const [activeMaterial, setActiveMaterial] = useState<MaterialStock | null>(null);
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
-
-  const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
   // ---- Queries ----
   const linesQuery = useQuery({
@@ -203,6 +204,35 @@ export function ProductionNew() {
     },
   });
 
+  // Today's plan is per line+material, so it keys off the line (not the part).
+  const dailyPlanQuery = useQuery({
+    queryKey: ['daily-plan', lineId],
+    enabled: lineId !== '',
+    queryFn: async () => {
+      const { data } = await apiClient.get<DailyPlanItem[]>('/daily-plan/today', {
+        params: { line_id: lineId },
+      });
+      return data;
+    },
+  });
+
+  const planByCode = useMemo(() => {
+    const map = new Map<string, DailyPlanItem>();
+    for (const item of dailyPlanQuery.data ?? []) {
+      map.set(item.material_code, item);
+    }
+    return map;
+  }, [dailyPlanQuery.data]);
+
+  // A material is capped only if it is in today's plan AND has nothing left.
+  const limitReachedCodes = useMemo(() => {
+    const set = new Set<string>();
+    for (const item of dailyPlanQuery.data ?? []) {
+      if (item.qty_remaining <= 0) set.add(item.material_code);
+    }
+    return set;
+  }, [dailyPlanQuery.data]);
+
   // ---- Mutation ----
   const createMutation = useMutation({
     mutationFn: async (payload: RequestCreate) => {
@@ -213,6 +243,8 @@ export function ProductionNew() {
       setToast({ msg: 'Request sent to the warehouse.', severity: 'success' });
       resetForm();
       queryClient.invalidateQueries({ queryKey: ['my-requests'] });
+      // Requested-so-far / remaining changed for this line's plan.
+      queryClient.invalidateQueries({ queryKey: ['daily-plan'] });
     },
     onError: (error) => {
       setToast({ msg: apiErrorMessage(error, 'Failed to send request.'), severity: 'error' });
@@ -242,7 +274,10 @@ export function ProductionNew() {
     setSelected([]);
   }
 
+  /** Add a single material with a sensible default quantity. */
   function addMaterial(material: MaterialStock) {
+    // Never add a material that has hit its daily limit.
+    if (limitReachedCodes.has(material.material_code)) return;
     setSelected((prev) =>
       prev.some((s) => s.material_code === material.material_code)
         ? prev
@@ -258,6 +293,29 @@ export function ProductionNew() {
     );
   }
 
+  /**
+   * Add every material for the selected part number at once, with empty
+   * quantity fields ready to fill. Skips materials already added and any that
+   * have hit their daily limit. Existing rows keep their entered quantity.
+   */
+  function feedAll() {
+    const materials = materialsQuery.data ?? [];
+    setSelected((prev) => {
+      const existing = new Set(prev.map((s) => s.material_code));
+      const additions = materials
+        .filter(
+          (m) => !existing.has(m.material_code) && !limitReachedCodes.has(m.material_code),
+        )
+        .map((m) => ({
+          material_code: m.material_code,
+          description: m.description,
+          qty_in_stock: m.qty_in_stock,
+          quantity: '', // ready to fill
+        }));
+      return [...prev, ...additions];
+    });
+  }
+
   function removeMaterial(code: string) {
     setSelected((prev) => prev.filter((s) => s.material_code !== code));
   }
@@ -268,19 +326,13 @@ export function ProductionNew() {
     );
   }
 
-  function handleDragStart(event: DragStartEvent) {
-    setActiveMaterial((event.active.data.current?.material as MaterialStock) ?? null);
-  }
-
-  function handleDragEnd(event: DragEndEvent) {
-    setActiveMaterial(null);
-    const material = event.active.data.current?.material as MaterialStock | undefined;
-    if (material && event.over?.id === DROPPABLE_ID) {
-      addMaterial(material);
-    }
-  }
-
-  const { setNodeRef: setDropRef, isOver } = useDroppable({ id: DROPPABLE_ID });
+  // How many materials Feed all would still add (not yet added, not capped).
+  const feedableCount = useMemo(() => {
+    const materials = materialsQuery.data ?? [];
+    return materials.filter(
+      (m) => !selectedCodes.has(m.material_code) && !limitReachedCodes.has(m.material_code),
+    ).length;
+  }, [materialsQuery.data, selectedCodes, limitReachedCodes]);
 
   // ---- Validation ----
   function quantityError(value: string): string | null {
@@ -312,12 +364,7 @@ export function ProductionNew() {
   }
 
   return (
-    <DndContext
-      sensors={sensors}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
-      onDragCancel={() => setActiveMaterial(null)}
-    >
+    <>
       <Stack spacing={3}>
         <Box>
           <Typography variant="h5" gutterBottom>
@@ -390,10 +437,32 @@ export function ProductionNew() {
         >
           {/* Left: available BOM materials */}
           <Paper sx={{ p: 2 }}>
-            <Typography variant="subtitle1" fontWeight={600} gutterBottom>
-              Materials
-            </Typography>
+            <Box
+              sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
+            >
+              <Typography variant="subtitle1" fontWeight={600}>
+                Materials
+              </Typography>
+              <Button
+                size="small"
+                variant="outlined"
+                startIcon={<PlaylistAddIcon />}
+                onClick={feedAll}
+                disabled={partId === '' || feedableCount === 0}
+              >
+                Feed all
+              </Button>
+            </Box>
             <Divider sx={{ mb: 2 }} />
+
+            {dailyPlanQuery.isError && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                {apiErrorMessage(
+                  dailyPlanQuery.error,
+                  "Could not load today's plan; daily limits are not shown.",
+                )}
+              </Alert>
+            )}
 
             {partId === '' ? (
               <Typography color="text.secondary" variant="body2">
@@ -413,6 +482,8 @@ export function ProductionNew() {
                   <AvailableMaterialCard
                     key={material.material_code}
                     material={material}
+                    plan={planByCode.get(material.material_code)}
+                    limitReached={limitReachedCodes.has(material.material_code)}
                     added={selectedCodes.has(material.material_code)}
                     onAdd={() => addMaterial(material)}
                   />
@@ -425,18 +496,8 @@ export function ProductionNew() {
             )}
           </Paper>
 
-          {/* Right: request materials (drop target) */}
-          <Paper
-            ref={setDropRef}
-            sx={{
-              p: 2,
-              minHeight: 240,
-              border: '2px dashed',
-              borderColor: isOver ? 'primary.main' : 'divider',
-              bgcolor: isOver ? 'action.hover' : 'background.paper',
-              transition: 'border-color 120ms, background-color 120ms',
-            }}
-          >
+          {/* Right: request materials */}
+          <Paper sx={{ p: 2, minHeight: 240 }}>
             <Box
               sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
             >
@@ -449,7 +510,8 @@ export function ProductionNew() {
 
             {selected.length === 0 ? (
               <Typography color="text.secondary" variant="body2" sx={{ py: 4, textAlign: 'center' }}>
-                Drag materials here, or use the + button to add them.
+                Use the Add button on a material, or “Feed all” to add everything for this part
+                number.
               </Typography>
             ) : (
               <Stack spacing={1.5}>
@@ -521,19 +583,6 @@ export function ProductionNew() {
         </Box>
       </Stack>
 
-      {/* Drag preview */}
-      <DragOverlay>
-        {activeMaterial ? (
-          <Paper variant="outlined" sx={{ p: 1.5, display: 'flex', alignItems: 'center', gap: 1 }}>
-            <DragIndicatorIcon fontSize="small" color="disabled" />
-            <StockDot level={stockLevel(activeMaterial.qty_in_stock)} />
-            <Typography variant="body2" fontWeight={600}>
-              {activeMaterial.material_code}
-            </Typography>
-          </Paper>
-        ) : null}
-      </DragOverlay>
-
       <Snackbar
         open={toast !== null}
         autoHideDuration={6000}
@@ -546,6 +595,6 @@ export function ProductionNew() {
           </Alert>
         ) : undefined}
       </Snackbar>
-    </DndContext>
+    </>
   );
 }

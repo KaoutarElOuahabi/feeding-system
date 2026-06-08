@@ -75,6 +75,9 @@ export function ProductionRequests() {
       return data;
     },
     refetchInterval: REFRESH_INTERVAL_MS,
+    // Keep polling even when this tab is in the background, so a warehouse scan
+    // (SENT -> IN_PROGRESS) shows up here without the team leader refocusing.
+    refetchIntervalInBackground: true,
   });
 
   // Flatten requests into per-line rows. When a status filter is active the

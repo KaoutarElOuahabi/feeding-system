@@ -30,3 +30,12 @@ class MaterialStockRead(BaseModel):
     qty_per_unit: float | None
     qty_in_stock: float  # summed across all storage locations (0 if none)
     stock_last_updated: datetime | None
+
+
+class DailyPlanItemRead(BaseModel):
+    """One material's daily plan for a line: needed, already requested, remaining."""
+
+    material_code: str
+    qty_needed_today: float
+    qty_requested_today: float  # summed across today's non-cancelled request lines
+    qty_remaining: float  # max(needed - requested, 0)
