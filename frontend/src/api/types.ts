@@ -75,3 +75,30 @@ export interface RequestCreate {
   note?: string | null;
   lines: RequestLineCreate[];
 }
+
+// ---- Warehouse ----
+
+export interface WarehouseQueueItem {
+  request_line_id: number;
+  request_id: number;
+  production_line_id: number;
+  production_line: string;
+  part_number: string | null;
+  material_code: string;
+  material_desc: string | null;
+  qty_requested: number;
+  qty_in_stock: number;
+  requested_at: string;
+  status: RequestLineStatus;
+}
+
+export interface ScanResult {
+  id: number;
+  request_id: number;
+  material_code: string;
+  quantity: number;
+  status: RequestLineStatus;
+  storage_unit: string | null;
+  prepared_by: number | null;
+  prepared_at: string | null;
+}
