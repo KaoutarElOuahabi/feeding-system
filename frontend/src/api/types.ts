@@ -40,9 +40,12 @@ export interface MaterialStock {
 
 export interface DailyPlanItem {
   material_code: string;
+  description: string | null;
+  uom: string | null;
   qty_needed_today: number;
   qty_requested_today: number;
   qty_remaining: number; // max(needed - requested, 0)
+  qty_in_stock: number; // summed across all storage locations (0 if none)
 }
 
 // ---- Requests ----
@@ -78,7 +81,7 @@ export interface RequestLineCreate {
 
 export interface RequestCreate {
   production_line_id: number;
-  part_number_id: number;
+  part_number_id?: number | null; // optional: production flow drives off the daily plan
   note?: string | null;
   lines: RequestLineCreate[];
 }

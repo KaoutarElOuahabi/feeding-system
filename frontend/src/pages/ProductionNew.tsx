@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -8,7 +8,6 @@ import {
   CircularProgress,
   Divider,
   FormControl,
-  IconButton,
   InputLabel,
   MenuItem,
   Paper,
@@ -20,22 +19,12 @@ import {
   Typography,
 } from '@mui/material';
 import type { SelectChangeEvent } from '@mui/material';
-import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
 import BlockIcon from '@mui/icons-material/Block';
-import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
-import PlaylistAddIcon from '@mui/icons-material/PlaylistAdd';
 import SendIcon from '@mui/icons-material/Send';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
-import type {
-  DailyPlanItem,
-  MaterialStock,
-  PartNumber,
-  ProductionLine,
-  ProductionRequest,
-  RequestCreate,
-} from '../api/types';
+import type { DailyPlanItem, ProductionLine, ProductionRequest, RequestCreate } from '../api/types';
 
 // Stock below this (but above zero) is flagged "low" (amber).
 const LOW_STOCK_THRESHOLD = 10;
@@ -60,13 +49,6 @@ const STOCK_LABEL: Record<StockLevel, string> = {
   ok: 'In stock',
 };
 
-interface SelectedMaterial {
-  material_code: string;
-  description: string | null;
-  qty_in_stock: number;
-  quantity: string; // kept as string so the input can be edited freely
-}
-
 function StockDot({ level }: { level: StockLevel }) {
   return (
     <Tooltip title={STOCK_LABEL[level]}>
@@ -85,22 +67,28 @@ function StockDot({ level }: { level: StockLevel }) {
   );
 }
 
-/** A material row in the left (available) panel — added via the Add button. */
-function AvailableMaterialCard({
-  material,
-  plan,
-  limitReached,
-  added,
-  onAdd,
+function quantityError(value: string): string | null {
+  if (value.trim() === '') return null; // blank = skip this material (not sent)
+  const num = Number(value);
+  if (Number.isNaN(num)) return 'Not a number';
+  if (num < 0) return 'Must be ≥ 0';
+  return null;
+}
+
+/** One planned material with an editable request quantity. */
+function PlannedMaterialRow({
+  item,
+  value,
+  onChange,
 }: {
-  material: MaterialStock;
-  plan: DailyPlanItem | undefined;
-  limitReached: boolean;
-  added: boolean;
-  onAdd: () => void;
+  item: DailyPlanItem;
+  value: string;
+  onChange: (value: string) => void;
 }) {
-  const disabled = added || limitReached;
-  const level = stockLevel(material.qty_in_stock);
+  const limitReached = item.qty_remaining <= 0;
+  const level = stockLevel(item.qty_in_stock);
+  const error = quantityError(value);
+  const uom = item.uom ?? '';
 
   return (
     <Paper
@@ -110,8 +98,8 @@ function AvailableMaterialCard({
         display: 'flex',
         alignItems: 'center',
         gap: 1.5,
-        opacity: disabled ? 0.6 : 1,
-        bgcolor: disabled ? 'action.hover' : 'background.paper',
+        opacity: limitReached ? 0.6 : 1,
+        bgcolor: limitReached ? 'action.hover' : 'background.paper',
       }}
     >
       {limitReached ? (
@@ -127,40 +115,33 @@ function AvailableMaterialCard({
       )}
       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
         <Typography variant="body2" fontWeight={600} noWrap>
-          {material.material_code}
+          {item.material_code}
         </Typography>
         <Typography variant="caption" color="text.secondary" noWrap display="block">
-          {material.description ?? '—'}
+          {item.description ?? '—'}
+        </Typography>
+        <Typography variant="caption" color="text.secondary" display="block">
+          Planned today: {item.qty_needed_today} {uom}
+          {item.qty_requested_today > 0
+            ? ` · requested ${item.qty_requested_today} · remaining ${item.qty_remaining}`
+            : ''}
         </Typography>
         <Typography variant="caption" sx={{ color: STOCK_COLOR[level] }}>
-          Stock: {material.qty_in_stock}
+          In stock: {item.qty_in_stock} {uom}
         </Typography>
-        {plan ? (
-          <Typography variant="caption" color="text.secondary" display="block">
-            Today — needed {plan.qty_needed_today} · requested {plan.qty_requested_today} ·{' '}
-            <Box
-              component="span"
-              sx={{ fontWeight: 600, color: limitReached ? 'error.main' : 'text.primary' }}
-            >
-              remaining {plan.qty_remaining}
-            </Box>
-          </Typography>
-        ) : (
-          <Typography variant="caption" color="text.disabled" display="block">
-            Not in today&apos;s plan
-          </Typography>
-        )}
       </Box>
-      <Button
-        variant={added ? 'outlined' : 'contained'}
+      <TextField
+        label="Request qty"
         size="small"
-        startIcon={<AddCircleOutlineIcon />}
-        onClick={onAdd}
-        disabled={disabled}
-        sx={{ flexShrink: 0, minWidth: 96 }}
-      >
-        {added ? 'Added' : 'Add'}
-      </Button>
+        type="number"
+        value={limitReached ? '' : value}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={limitReached}
+        error={error !== null}
+        helperText={error ?? ' '}
+        inputProps={{ min: 0, step: 'any' }}
+        sx={{ width: 130, flexShrink: 0 }}
+      />
     </Paper>
   );
 }
@@ -169,11 +150,9 @@ export function ProductionNew() {
   const queryClient = useQueryClient();
 
   const [lineId, setLineId] = useState<number | ''>('');
-  const [partId, setPartId] = useState<number | ''>('');
-  const [selected, setSelected] = useState<SelectedMaterial[]>([]);
+  const [quantities, setQuantities] = useState<Record<string, string>>({});
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
 
-  // ---- Queries ----
   const linesQuery = useQuery({
     queryKey: ['production-lines'],
     queryFn: async () => {
@@ -182,30 +161,8 @@ export function ProductionNew() {
     },
   });
 
-  const partsQuery = useQuery({
-    queryKey: ['part-numbers', lineId],
-    enabled: lineId !== '',
-    queryFn: async () => {
-      const { data } = await apiClient.get<PartNumber[]>('/part-numbers', {
-        params: { line_id: lineId },
-      });
-      return data;
-    },
-  });
-
-  const materialsQuery = useQuery({
-    queryKey: ['materials', partId],
-    enabled: partId !== '',
-    queryFn: async () => {
-      const { data } = await apiClient.get<MaterialStock[]>('/materials', {
-        params: { part_number_id: partId },
-      });
-      return data;
-    },
-  });
-
-  // Today's plan is per line+material, so it keys off the line (not the part).
-  const dailyPlanQuery = useQuery({
+  // Selecting a line immediately loads that line's materials planned for today.
+  const planQuery = useQuery({
     queryKey: ['daily-plan', lineId],
     enabled: lineId !== '',
     queryFn: async () => {
@@ -216,24 +173,13 @@ export function ProductionNew() {
     },
   });
 
-  const planByCode = useMemo(() => {
-    const map = new Map<string, DailyPlanItem>();
-    for (const item of dailyPlanQuery.data ?? []) {
-      map.set(item.material_code, item);
-    }
-    return map;
-  }, [dailyPlanQuery.data]);
+  // Seed each material's request qty with its remaining amount whenever the plan
+  // (re)loads — e.g. on line change or after a send invalidates it.
+  useEffect(() => {
+    if (!planQuery.data) return;
+    setQuantities(seedQuantities(planQuery.data));
+  }, [planQuery.data]);
 
-  // A material is capped only if it is in today's plan AND has nothing left.
-  const limitReachedCodes = useMemo(() => {
-    const set = new Set<string>();
-    for (const item of dailyPlanQuery.data ?? []) {
-      if (item.qty_remaining <= 0) set.add(item.material_code);
-    }
-    return set;
-  }, [dailyPlanQuery.data]);
-
-  // ---- Mutation ----
   const createMutation = useMutation({
     mutationFn: async (payload: RequestCreate) => {
       const { data } = await apiClient.post<ProductionRequest>('/requests', payload);
@@ -241,9 +187,9 @@ export function ProductionNew() {
     },
     onSuccess: () => {
       setToast({ msg: 'Request sent to the warehouse.', severity: 'success' });
-      resetForm();
+      // Keep the line selected; refetching the plan reseeds quantities to the
+      // new remaining amounts.
       queryClient.invalidateQueries({ queryKey: ['my-requests'] });
-      // Requested-so-far / remaining changed for this line's plan.
       queryClient.invalidateQueries({ queryKey: ['daily-plan'] });
     },
     onError: (error) => {
@@ -251,117 +197,44 @@ export function ProductionNew() {
     },
   });
 
-  const selectedCodes = useMemo(
-    () => new Set(selected.map((s) => s.material_code)),
-    [selected],
-  );
-
-  // ---- Handlers ----
-  function resetForm() {
-    setLineId('');
-    setPartId('');
-    setSelected([]);
-  }
-
   function handleLineChange(event: SelectChangeEvent<number>) {
     setLineId(event.target.value as number);
-    setPartId('');
-    setSelected([]);
+    setQuantities({});
   }
 
-  function handlePartChange(event: SelectChangeEvent<number>) {
-    setPartId(event.target.value as number);
-    setSelected([]);
+  function resetQuantities() {
+    if (planQuery.data) setQuantities(seedQuantities(planQuery.data));
   }
 
-  /** Add a single material with a sensible default quantity. */
-  function addMaterial(material: MaterialStock) {
-    // Never add a material that has hit its daily limit.
-    if (limitReachedCodes.has(material.material_code)) return;
-    setSelected((prev) =>
-      prev.some((s) => s.material_code === material.material_code)
-        ? prev
-        : [
-            ...prev,
-            {
-              material_code: material.material_code,
-              description: material.description,
-              qty_in_stock: material.qty_in_stock,
-              quantity: '1',
-            },
-          ],
-    );
-  }
+  // Build the request lines: planned materials with a positive, valid quantity
+  // (blank or 0 means "not requested"; capped materials are excluded).
+  const requestLines = useMemo(() => {
+    const items = planQuery.data ?? [];
+    const lines: { material_code: string; quantity: number }[] = [];
+    for (const item of items) {
+      if (item.qty_remaining <= 0) continue; // daily limit reached
+      const raw = quantities[item.material_code] ?? '';
+      if (quantityError(raw) !== null) continue;
+      const num = Number(raw);
+      if (raw.trim() !== '' && num > 0) {
+        lines.push({ material_code: item.material_code, quantity: num });
+      }
+    }
+    return lines;
+  }, [planQuery.data, quantities]);
 
-  /**
-   * Add every material for the selected part number at once, with empty
-   * quantity fields ready to fill. Skips materials already added and any that
-   * have hit their daily limit. Existing rows keep their entered quantity.
-   */
-  function feedAll() {
-    const materials = materialsQuery.data ?? [];
-    setSelected((prev) => {
-      const existing = new Set(prev.map((s) => s.material_code));
-      const additions = materials
-        .filter(
-          (m) => !existing.has(m.material_code) && !limitReachedCodes.has(m.material_code),
-        )
-        .map((m) => ({
-          material_code: m.material_code,
-          description: m.description,
-          qty_in_stock: m.qty_in_stock,
-          quantity: '', // ready to fill
-        }));
-      return [...prev, ...additions];
-    });
-  }
-
-  function removeMaterial(code: string) {
-    setSelected((prev) => prev.filter((s) => s.material_code !== code));
-  }
-
-  function updateQuantity(code: string, quantity: string) {
-    setSelected((prev) =>
-      prev.map((s) => (s.material_code === code ? { ...s, quantity } : s)),
-    );
-  }
-
-  // How many materials Feed all would still add (not yet added, not capped).
-  const feedableCount = useMemo(() => {
-    const materials = materialsQuery.data ?? [];
-    return materials.filter(
-      (m) => !selectedCodes.has(m.material_code) && !limitReachedCodes.has(m.material_code),
-    ).length;
-  }, [materialsQuery.data, selectedCodes, limitReachedCodes]);
-
-  // ---- Validation ----
-  function quantityError(value: string): string | null {
-    if (value.trim() === '') return 'Required';
-    const num = Number(value);
-    if (Number.isNaN(num)) return 'Not a number';
-    if (num <= 0) return 'Must be > 0';
-    return null;
-  }
-
-  const hasInvalidQuantity = selected.some((s) => quantityError(s.quantity) !== null);
+  const hasInvalidQuantity = (planQuery.data ?? []).some(
+    (item) => quantityError(quantities[item.material_code] ?? '') !== null,
+  );
   const canSend =
-    lineId !== '' &&
-    partId !== '' &&
-    selected.length > 0 &&
-    !hasInvalidQuantity &&
-    !createMutation.isPending;
+    lineId !== '' && requestLines.length > 0 && !hasInvalidQuantity && !createMutation.isPending;
 
   function handleSend() {
-    if (lineId === '' || partId === '') return;
-    createMutation.mutate({
-      production_line_id: lineId,
-      part_number_id: partId,
-      lines: selected.map((s) => ({
-        material_code: s.material_code,
-        quantity: Number(s.quantity),
-      })),
-    });
+    if (lineId === '' || requestLines.length === 0) return;
+    createMutation.mutate({ production_line_id: lineId, lines: requestLines });
   }
+
+  const plan = planQuery.data ?? [];
 
   return (
     <>
@@ -371,198 +244,92 @@ export function ProductionNew() {
             New Request
           </Typography>
           <Typography color="text.secondary">
-            Pick a production line and part number, add the materials you need, set quantities, and
-            send.
+            Pick a production line to see the materials planned for it today, adjust quantities if
+            needed, and send.
           </Typography>
         </Box>
 
-        {/* Selectors */}
+        {/* Line selector */}
         <Paper sx={{ p: 3 }}>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
-            <FormControl fullWidth error={linesQuery.isError}>
-              <InputLabel id="line-label">Production line</InputLabel>
-              <Select<number>
-                labelId="line-label"
-                label="Production line"
-                value={lineId === '' ? ('' as unknown as number) : lineId}
-                onChange={handleLineChange}
-                disabled={linesQuery.isLoading}
-              >
-                {linesQuery.data?.map((line) => (
-                  <MenuItem key={line.id} value={line.id}>
-                    {line.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-
-            <FormControl fullWidth disabled={lineId === '' || partsQuery.isLoading}>
-              <InputLabel id="part-label">Part number</InputLabel>
-              <Select<number>
-                labelId="part-label"
-                label="Part number"
-                value={partId === '' ? ('' as unknown as number) : partId}
-                onChange={handlePartChange}
-              >
-                {partsQuery.data?.map((part) => (
-                  <MenuItem key={part.id} value={part.id}>
-                    {part.part_number}
-                    {part.description ? ` — ${part.description}` : ''}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
-          </Stack>
+          <FormControl sx={{ minWidth: 280 }} error={linesQuery.isError}>
+            <InputLabel id="line-label">Production line</InputLabel>
+            <Select<number>
+              labelId="line-label"
+              label="Production line"
+              value={lineId === '' ? ('' as unknown as number) : lineId}
+              onChange={handleLineChange}
+              disabled={linesQuery.isLoading}
+            >
+              {linesQuery.data?.map((line) => (
+                <MenuItem key={line.id} value={line.id}>
+                  {line.name}
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
 
           {linesQuery.isError && (
             <Alert severity="error" sx={{ mt: 2 }}>
               {apiErrorMessage(linesQuery.error, 'Failed to load production lines.')}
             </Alert>
           )}
-          {partsQuery.isError && (
-            <Alert severity="error" sx={{ mt: 2 }}>
-              {apiErrorMessage(partsQuery.error, 'Failed to load part numbers.')}
+        </Paper>
+
+        {/* Planned materials */}
+        <Paper sx={{ p: 2 }}>
+          <Box
+            sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
+          >
+            <Typography variant="subtitle1" fontWeight={600}>
+              Today&apos;s materials
+            </Typography>
+            {plan.length > 0 && <Chip label={`${plan.length} planned`} size="small" />}
+          </Box>
+          <Divider sx={{ mb: 2 }} />
+
+          {lineId === '' ? (
+            <Typography color="text.secondary" variant="body2">
+              Select a production line to see today&apos;s planned materials.
+            </Typography>
+          ) : planQuery.isLoading ? (
+            <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
+              <CircularProgress />
+            </Box>
+          ) : planQuery.isError ? (
+            <Alert severity="error">
+              {apiErrorMessage(planQuery.error, "Failed to load today's plan.")}
             </Alert>
+          ) : plan.length > 0 ? (
+            <Stack spacing={1}>
+              {plan.map((item) => (
+                <PlannedMaterialRow
+                  key={item.material_code}
+                  item={item}
+                  value={quantities[item.material_code] ?? ''}
+                  onChange={(value) =>
+                    setQuantities((prev) => ({ ...prev, [item.material_code]: value }))
+                  }
+                />
+              ))}
+            </Stack>
+          ) : (
+            <Typography color="text.secondary" variant="body2">
+              No materials planned for this line today.
+            </Typography>
           )}
         </Paper>
 
-        {/* Two-panel material picker */}
-        <Box
-          sx={{
-            display: 'grid',
-            gridTemplateColumns: { xs: '1fr', md: '1fr 1fr' },
-            gap: 3,
-            alignItems: 'start',
-          }}
-        >
-          {/* Left: available BOM materials */}
-          <Paper sx={{ p: 2 }}>
-            <Box
-              sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
-            >
-              <Typography variant="subtitle1" fontWeight={600}>
-                Materials
-              </Typography>
-              <Button
-                size="small"
-                variant="outlined"
-                startIcon={<PlaylistAddIcon />}
-                onClick={feedAll}
-                disabled={partId === '' || feedableCount === 0}
-              >
-                Feed all
-              </Button>
-            </Box>
-            <Divider sx={{ mb: 2 }} />
-
-            {dailyPlanQuery.isError && (
-              <Alert severity="warning" sx={{ mb: 2 }}>
-                {apiErrorMessage(
-                  dailyPlanQuery.error,
-                  "Could not load today's plan; daily limits are not shown.",
-                )}
-              </Alert>
-            )}
-
-            {partId === '' ? (
-              <Typography color="text.secondary" variant="body2">
-                Select a part number to see its materials.
-              </Typography>
-            ) : materialsQuery.isLoading ? (
-              <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
-                <CircularProgress />
-              </Box>
-            ) : materialsQuery.isError ? (
-              <Alert severity="error">
-                {apiErrorMessage(materialsQuery.error, 'Failed to load materials.')}
-              </Alert>
-            ) : materialsQuery.data && materialsQuery.data.length > 0 ? (
-              <Stack spacing={1}>
-                {materialsQuery.data.map((material) => (
-                  <AvailableMaterialCard
-                    key={material.material_code}
-                    material={material}
-                    plan={planByCode.get(material.material_code)}
-                    limitReached={limitReachedCodes.has(material.material_code)}
-                    added={selectedCodes.has(material.material_code)}
-                    onAdd={() => addMaterial(material)}
-                  />
-                ))}
-              </Stack>
-            ) : (
-              <Typography color="text.secondary" variant="body2">
-                No materials found for this part number.
-              </Typography>
-            )}
-          </Paper>
-
-          {/* Right: request materials */}
-          <Paper sx={{ p: 2, minHeight: 240 }}>
-            <Box
-              sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', mb: 1 }}
-            >
-              <Typography variant="subtitle1" fontWeight={600}>
-                Request Materials
-              </Typography>
-              <Chip label={`${selected.length} selected`} size="small" />
-            </Box>
-            <Divider sx={{ mb: 2 }} />
-
-            {selected.length === 0 ? (
-              <Typography color="text.secondary" variant="body2" sx={{ py: 4, textAlign: 'center' }}>
-                Use the Add button on a material, or “Feed all” to add everything for this part
-                number.
-              </Typography>
-            ) : (
-              <Stack spacing={1.5}>
-                {selected.map((item) => {
-                  const error = quantityError(item.quantity);
-                  return (
-                    <Paper key={item.material_code} variant="outlined" sx={{ p: 1.5 }}>
-                      <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
-                        <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-                          <Typography variant="body2" fontWeight={600} noWrap>
-                            {item.material_code}
-                          </Typography>
-                          <Typography variant="caption" color="text.secondary" noWrap display="block">
-                            {item.description ?? '—'}
-                          </Typography>
-                        </Box>
-                        <TextField
-                          label="Qty"
-                          size="small"
-                          type="number"
-                          value={item.quantity}
-                          onChange={(e) => updateQuantity(item.material_code, e.target.value)}
-                          error={error !== null}
-                          helperText={error ?? ' '}
-                          inputProps={{ min: 0, step: 'any' }}
-                          sx={{ width: 110 }}
-                        />
-                        <Tooltip title="Remove">
-                          <IconButton
-                            size="small"
-                            color="error"
-                            onClick={() => removeMaterial(item.material_code)}
-                          >
-                            <DeleteOutlineIcon />
-                          </IconButton>
-                        </Tooltip>
-                      </Box>
-                    </Paper>
-                  );
-                })}
-              </Stack>
-            )}
-          </Paper>
-        </Box>
-
         {/* Actions */}
-        <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
+        <Box sx={{ display: 'flex', justifyContent: 'flex-end', alignItems: 'center', gap: 2 }}>
+          {requestLines.length > 0 && (
+            <Typography variant="body2" color="text.secondary">
+              {requestLines.length} material{requestLines.length === 1 ? '' : 's'} to request
+            </Typography>
+          )}
           <Button
             variant="outlined"
-            onClick={resetForm}
-            disabled={createMutation.isPending || (lineId === '' && selected.length === 0)}
+            onClick={resetQuantities}
+            disabled={createMutation.isPending || plan.length === 0}
           >
             Reset
           </Button>
@@ -597,4 +364,13 @@ export function ProductionNew() {
       </Snackbar>
     </>
   );
+}
+
+/** Initial request quantity for each material = its remaining amount today. */
+function seedQuantities(items: DailyPlanItem[]): Record<string, string> {
+  const seed: Record<string, string> = {};
+  for (const item of items) {
+    seed[item.material_code] = item.qty_remaining > 0 ? String(item.qty_remaining) : '';
+  }
+  return seed;
 }

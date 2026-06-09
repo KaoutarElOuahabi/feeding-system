@@ -5,6 +5,9 @@
 *.db
 *.sqlite3
 
+# Weekly planning input files (raw data, not source)
+weekly_feeding_data_*.xlsx
+
 # Python
 __pycache__/
 *.py[cod]

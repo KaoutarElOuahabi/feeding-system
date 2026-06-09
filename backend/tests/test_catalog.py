@@ -159,9 +159,14 @@ def test_daily_plan_today_computes_remaining(client, seed_users, catalog):
     assert by_code["M1"]["qty_needed_today"] == 100.0
     assert by_code["M1"]["qty_requested_today"] == 30.0
     assert by_code["M1"]["qty_remaining"] == 70.0
-    # M2: nothing requested today.
+    # Material metadata + stock travel with the plan row (no separate lookup).
+    assert by_code["M1"]["description"] == "Material one"
+    assert by_code["M1"]["qty_in_stock"] == 15.0  # 10 + 5 from catalog
+    assert "uom" in by_code["M1"]
+    # M2: nothing requested today, no stock.
     assert by_code["M2"]["qty_requested_today"] == 0.0
     assert by_code["M2"]["qty_remaining"] == 50.0
+    assert by_code["M2"]["qty_in_stock"] == 0.0
 
 
 def test_daily_plan_remaining_never_negative(client, seed_users, catalog):

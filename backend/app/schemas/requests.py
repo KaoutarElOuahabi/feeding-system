@@ -14,7 +14,9 @@ class RequestLineCreate(BaseModel):
 
 class RequestCreate(BaseModel):
     production_line_id: int
-    part_number_id: int
+    # Optional: the production flow now drives requests from the line's daily
+    # plan, not a part number. Kept for the legacy BOM-based path / future use.
+    part_number_id: int | None = None
     note: str | None = None
     lines: list[RequestLineCreate] = Field(..., min_length=1)
 

@@ -3,13 +3,32 @@
 Reuses the `catalog` fixture: part PN-1 has BOM materials M1 (qty 2) and M2 (qty 3).
 """
 
+from datetime import UTC, datetime
+
 from fastapi.testclient import TestClient
 
-from tests.conftest import access_token
+from app.models.master_data import DailyPlan
+from tests.conftest import _TestingSession, access_token
 
 
 def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token(client, personnel_id)}"}
+
+
+def _add_daily_plan(line_id: int, material_code: str, qty: float = 100) -> None:
+    db = _TestingSession()
+    try:
+        db.add(
+            DailyPlan(
+                plan_date=datetime.now(UTC).date(),
+                production_line_id=line_id,
+                material_code=material_code,
+                qty_needed_today=qty,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
 
 
 def _create_request(client, catalog, lines=None, headers=None):
@@ -63,6 +82,31 @@ def test_create_request_rejects_material_not_in_bom(client, seed_users, catalog)
     r = _create_request(client, catalog, lines=[{"material_code": "NOT-IN-BOM", "quantity": 1}])
     assert r.status_code == 400
     assert "BOM" in r.json()["detail"]
+
+
+def test_create_request_without_part_number_uses_daily_plan(client, seed_users, catalog):
+    """The production flow omits part_number_id; materials are validated against
+    today's plan for the line instead of a BOM."""
+    line_id = catalog["line_active_id"]
+    _add_daily_plan(line_id, "M1", qty=100)
+
+    body = {"production_line_id": line_id, "lines": [{"material_code": "M1", "quantity": 7}]}
+    r = client.post("/requests", json=body, headers=_auth(client))
+    assert r.status_code == 201, r.text
+    data = r.json()
+    assert data["part_number_id"] is None
+    assert data["lines"][0]["material_code"] == "M1"
+    assert data["lines"][0]["status"] == "SENT"
+
+
+def test_create_request_without_pn_rejects_unplanned_material(client, seed_users, catalog):
+    line_id = catalog["line_active_id"]
+    _add_daily_plan(line_id, "M1", qty=100)  # only M1 is planned today
+
+    body = {"production_line_id": line_id, "lines": [{"material_code": "M2", "quantity": 1}]}
+    r = client.post("/requests", json=body, headers=_auth(client))
+    assert r.status_code == 400
+    assert "today's plan" in r.json()["detail"]
 
 
 def test_create_request_rejects_nonpositive_quantity(client, seed_users, catalog):

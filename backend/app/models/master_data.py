@@ -51,6 +51,7 @@ class Material(Base):
     # Kept as TEXT/VARCHAR (not numeric) to avoid scientific-notation corruption.
     material_code: Mapped[str] = mapped_column(String(40), primary_key=True)
     description: Mapped[str | None] = mapped_column(String(200))
+    uom: Mapped[str | None] = mapped_column(String(10))  # unit of measure (PC, KG, M, L, ...)
 
 
 class Bom(Base):

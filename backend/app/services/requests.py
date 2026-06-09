@@ -10,7 +10,7 @@ from fastapi import HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session, selectinload
 
-from app.models.master_data import Bom, PartNumber, ProductionLine
+from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
 from app.schemas.requests import RequestCreate
@@ -34,28 +34,42 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
     if line is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Production line not found")
 
-    part = db.get(PartNumber, payload.part_number_id)
-    if part is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Part number not found")
-    if part.production_line_id != payload.production_line_id:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "Part number does not belong to the given production line",
+    if payload.part_number_id is not None:
+        # Legacy path: validate materials against the part number's BOM.
+        part = db.get(PartNumber, payload.part_number_id)
+        if part is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Part number not found")
+        if part.production_line_id != payload.production_line_id:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "Part number does not belong to the given production line",
+            )
+        valid_codes = set(
+            db.scalars(
+                select(Bom.material_code).where(Bom.part_number_id == part.id)
+            ).all()
         )
+        guard_label = "this part number's BOM"
+    else:
+        # Current path: materials are driven by today's plan for this line.
+        today = datetime.now(UTC).date()
+        valid_codes = set(
+            db.scalars(
+                select(DailyPlan.material_code).where(
+                    DailyPlan.production_line_id == payload.production_line_id,
+                    DailyPlan.plan_date == today,
+                )
+            ).all()
+        )
+        guard_label = "today's plan for this line"
 
-    # Every requested material must be part of this part number's BOM.
-    bom_codes = set(
-        db.scalars(
-            select(Bom.material_code).where(Bom.part_number_id == part.id)
-        ).all()
-    )
     invalid = sorted(
-        {ln.material_code for ln in payload.lines if ln.material_code not in bom_codes}
+        {ln.material_code for ln in payload.lines if ln.material_code not in valid_codes}
     )
     if invalid:
         raise HTTPException(
             status.HTTP_400_BAD_REQUEST,
-            f"Materials not in this part number's BOM: {', '.join(invalid)}",
+            f"Materials not in {guard_label}: {', '.join(invalid)}",
         )
 
     request = Request(
