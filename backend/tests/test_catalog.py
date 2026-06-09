@@ -3,15 +3,16 @@
 Phase 11 adds /daily-plan/today.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
-from fastapi.testclient import TestClient
-
+from app.core.dates import plan_week_range
+from app.core.security import hash_password
 from app.models.master_data import DailyPlan
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
+from fastapi.testclient import TestClient
+
 from tests.conftest import TEST_PASSWORD, _TestingSession, access_token
-from app.core.security import hash_password
 
 
 def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
@@ -96,8 +97,8 @@ def test_daily_plan_requires_line_id(client, seed_users):
     assert r.status_code == 422  # missing required query param
 
 
-def test_daily_plan_today_computes_remaining(client, seed_users, catalog):
-    """needed - (today's non-cancelled requests) = remaining (floored at 0)."""
+def test_daily_plan_today_computes_weekly_remaining(client, seed_users, catalog):
+    """weekly_total - (this week's non-cancelled requests) = weekly_remaining (floored at 0)."""
     line_id = catalog["line_active_id"]
     part_id = catalog["part_number_id"]
 
@@ -155,21 +156,63 @@ def test_daily_plan_today_computes_remaining(client, seed_users, catalog):
     by_code = {item["material_code"]: item for item in r.json()}
 
     assert set(by_code) == {"M1", "M2"}
-    # M1: 30 requested (cancelled 40 excluded), 100 - 30 = 70 remaining.
-    assert by_code["M1"]["qty_needed_today"] == 100.0
-    assert by_code["M1"]["qty_requested_today"] == 30.0
-    assert by_code["M1"]["qty_remaining"] == 70.0
+    # M1: only today planned -> weekly_total == today's plan. 30 requested this
+    # week (cancelled 40 excluded), 100 - 30 = 70 remaining.
+    assert by_code["M1"]["qty_planned_today"] == 100.0
+    assert by_code["M1"]["qty_weekly_total"] == 100.0
+    assert by_code["M1"]["qty_weekly_used"] == 30.0
+    assert by_code["M1"]["qty_weekly_remaining"] == 70.0
     # Material metadata + stock travel with the plan row (no separate lookup).
     assert by_code["M1"]["description"] == "Material one"
     assert by_code["M1"]["qty_in_stock"] == 15.0  # 10 + 5 from catalog
     assert "uom" in by_code["M1"]
-    # M2: nothing requested today, no stock.
-    assert by_code["M2"]["qty_requested_today"] == 0.0
-    assert by_code["M2"]["qty_remaining"] == 50.0
+    # M2: nothing requested this week, no stock.
+    assert by_code["M2"]["qty_weekly_used"] == 0.0
+    assert by_code["M2"]["qty_weekly_remaining"] == 50.0
     assert by_code["M2"]["qty_in_stock"] == 0.0
 
 
-def test_daily_plan_remaining_never_negative(client, seed_users, catalog):
+def test_daily_plan_weekly_total_sums_planned_days(client, seed_users, catalog):
+    """qty_weekly_total sums every planned day Mon–Sat; qty_planned_today is just today's row."""
+    line_id = catalog["line_active_id"]
+
+    db = _TestingSession()
+    try:
+        today = datetime.now(UTC).date()
+        plan_start, plan_end = plan_week_range(today)
+        # An in-week day (always Mon–Sat) that is distinct from today.
+        other_day = plan_start if plan_start != today else plan_start + timedelta(days=1)
+        db.add_all(
+            [
+                DailyPlan(
+                    plan_date=today,
+                    production_line_id=line_id,
+                    material_code="M1",
+                    qty_needed_today=100,
+                ),
+                DailyPlan(
+                    plan_date=other_day,
+                    production_line_id=line_id,
+                    material_code="M1",
+                    qty_needed_today=250,
+                ),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.get(f"/daily-plan/today?line_id={line_id}", headers=_auth(client))
+    assert r.status_code == 200
+    item = next(i for i in r.json() if i["material_code"] == "M1")
+    assert item["qty_planned_today"] == 100.0
+    # other_day is always in-week; today counts only when it's a Mon–Sat planned day.
+    expected_total = 250.0 + (100.0 if plan_start <= today < plan_end else 0.0)
+    assert item["qty_weekly_total"] == expected_total
+    assert item["qty_weekly_remaining"] == expected_total
+
+
+def test_daily_plan_weekly_remaining_never_negative(client, seed_users, catalog):
     line_id = catalog["line_active_id"]
     part_id = catalog["part_number_id"]
 
@@ -192,8 +235,10 @@ def test_daily_plan_remaining_never_negative(client, seed_users, catalog):
         )
         db.add(requester)
         db.flush()
-        request = Request(production_line_id=line_id, part_number_id=part_id, requested_by=requester.id)
-        # Requested 25 against a plan of 10 -> remaining floored at 0.
+        request = Request(
+            production_line_id=line_id, part_number_id=part_id, requested_by=requester.id
+        )
+        # Requested 25 against a weekly total of 10 -> remaining floored at 0.
         request.lines.append(
             RequestLine(material_code="M1", quantity=25, status=RequestLineStatus.SENT)
         )
@@ -205,5 +250,5 @@ def test_daily_plan_remaining_never_negative(client, seed_users, catalog):
     r = client.get(f"/daily-plan/today?line_id={line_id}", headers=_auth(client))
     assert r.status_code == 200
     item = r.json()[0]
-    assert item["qty_requested_today"] == 25.0
-    assert item["qty_remaining"] == 0.0
+    assert item["qty_weekly_used"] == 25.0
+    assert item["qty_weekly_remaining"] == 0.0

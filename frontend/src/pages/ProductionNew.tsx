@@ -85,10 +85,16 @@ function PlannedMaterialRow({
   value: string;
   onChange: (value: string) => void;
 }) {
-  const limitReached = item.qty_remaining <= 0;
+  const limitReached = item.qty_weekly_remaining <= 0;
   const level = stockLevel(item.qty_in_stock);
   const error = quantityError(value);
   const uom = item.uom ?? '';
+
+  // Requesting more than today's plan is allowed (the weekly total is the real
+  // cap) — we just flag it so the team leader knows they're pulling ahead.
+  const exceedsToday =
+    error === null && value.trim() !== '' && Number(value) > item.qty_planned_today;
+  const helperText = error ?? (exceedsToday ? "Exceeding today's plan" : ' ');
 
   return (
     <Paper
@@ -105,7 +111,7 @@ function PlannedMaterialRow({
       {limitReached ? (
         <Chip
           icon={<BlockIcon />}
-          label="Daily limit reached"
+          label="Weekly limit reached"
           size="small"
           color="error"
           variant="outlined"
@@ -121,10 +127,8 @@ function PlannedMaterialRow({
           {item.description ?? '—'}
         </Typography>
         <Typography variant="caption" color="text.secondary" display="block">
-          Planned today: {item.qty_needed_today} {uom}
-          {item.qty_requested_today > 0
-            ? ` · requested ${item.qty_requested_today} · remaining ${item.qty_remaining}`
-            : ''}
+          Planned today: {item.qty_planned_today} {uom} · Week remaining:{' '}
+          {item.qty_weekly_remaining} {uom}
         </Typography>
         <Typography variant="caption" sx={{ color: STOCK_COLOR[level] }}>
           In stock: {item.qty_in_stock} {uom}
@@ -138,7 +142,8 @@ function PlannedMaterialRow({
         onChange={(e) => onChange(e.target.value)}
         disabled={limitReached}
         error={error !== null}
-        helperText={error ?? ' '}
+        helperText={helperText}
+        FormHelperTextProps={exceedsToday && error === null ? { sx: { color: 'warning.main' } } : undefined}
         inputProps={{ min: 0, step: 'any' }}
         sx={{ width: 130, flexShrink: 0 }}
       />
@@ -212,7 +217,7 @@ export function ProductionNew() {
     const items = planQuery.data ?? [];
     const lines: { material_code: string; quantity: number }[] = [];
     for (const item of items) {
-      if (item.qty_remaining <= 0) continue; // daily limit reached
+      if (item.qty_weekly_remaining <= 0) continue; // weekly limit reached
       const raw = quantities[item.material_code] ?? '';
       if (quantityError(raw) !== null) continue;
       const num = Number(raw);
@@ -366,11 +371,13 @@ export function ProductionNew() {
   );
 }
 
-/** Initial request quantity for each material = its remaining amount today. */
+/** Initial request quantity for each material = today's plan (blank if the week
+ * is fully used or nothing is planned today). */
 function seedQuantities(items: DailyPlanItem[]): Record<string, string> {
   const seed: Record<string, string> = {};
   for (const item of items) {
-    seed[item.material_code] = item.qty_remaining > 0 ? String(item.qty_remaining) : '';
+    const usable = item.qty_weekly_remaining > 0 && item.qty_planned_today > 0;
+    seed[item.material_code] = usable ? String(item.qty_planned_today) : '';
   }
   return seed;
 }

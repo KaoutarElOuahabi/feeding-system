@@ -33,16 +33,20 @@ class MaterialStockRead(BaseModel):
 
 
 class DailyPlanItemRead(BaseModel):
-    """One material's daily plan for a line: needed, already requested, remaining.
+    """One material planned today for a line, tracked against the weekly quantity.
 
-    Includes the material's description/uom and current aggregated stock so the
-    Production New screen can render everything without a separate lookup.
+    Quantities are gated by the week's total (Mon–Sat) rather than a daily limit:
+    a material may be requested beyond today's plan as long as the week still has
+    remaining quantity. Includes the material's description/uom and current
+    aggregated stock so the Production New screen can render everything without a
+    separate lookup.
     """
 
     material_code: str
     description: str | None
     uom: str | None
-    qty_needed_today: float
-    qty_requested_today: float  # summed across today's non-cancelled request lines
-    qty_remaining: float  # max(needed - requested, 0)
+    qty_planned_today: float  # today's daily plan
+    qty_weekly_total: float  # sum of all planned days Mon–Sat this week
+    qty_weekly_used: float  # summed across this week's non-cancelled request lines
+    qty_weekly_remaining: float  # max(weekly_total - weekly_used, 0)
     qty_in_stock: float  # summed across all storage locations (0 if none)

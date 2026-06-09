@@ -3,13 +3,14 @@
 Kept database-agnostic: ORM models and SQLAlchemy Core only, no raw SQL.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app.core.dates import plan_week_range, request_week_range
 from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
@@ -19,6 +20,48 @@ from app.schemas.requests import RequestCreate
 def _utcnow_naive() -> datetime:
     # Store naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _weekly_remaining_by_material(
+    db: Session, line_id: int, today: date
+) -> dict[str, float]:
+    """Per-material quantity still available this week for a line.
+
+    remaining = max(this week's planned total (Mon–Sat) - this week's
+    non-cancelled requested quantity, 0). Materials not planned this week are
+    absent from the result (callers treat that as 0 remaining).
+    """
+    plan_start, plan_end = plan_week_range(today)
+    req_start, req_end = request_week_range(today)
+
+    totals = dict(
+        db.execute(
+            select(DailyPlan.material_code, func.sum(DailyPlan.qty_needed_today))
+            .where(
+                DailyPlan.production_line_id == line_id,
+                DailyPlan.plan_date >= plan_start,
+                DailyPlan.plan_date < plan_end,
+            )
+            .group_by(DailyPlan.material_code)
+        ).all()
+    )
+    used = dict(
+        db.execute(
+            select(RequestLine.material_code, func.sum(RequestLine.quantity))
+            .join(Request, Request.id == RequestLine.request_id)
+            .where(
+                Request.production_line_id == line_id,
+                Request.created_at >= req_start,
+                Request.created_at < req_end,
+                RequestLine.status != RequestLineStatus.CANCELLED,
+            )
+            .group_by(RequestLine.material_code)
+        ).all()
+    )
+    return {
+        code: max(float(total) - float(used.get(code, 0)), 0.0)
+        for code, total in totals.items()
+    }
 
 
 def _load_request(db: Session, request_id: int) -> Request:
@@ -49,28 +92,30 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
                 select(Bom.material_code).where(Bom.part_number_id == part.id)
             ).all()
         )
-        guard_label = "this part number's BOM"
+        invalid = sorted(
+            {ln.material_code for ln in payload.lines if ln.material_code not in valid_codes}
+        )
+        if invalid:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Materials not in this part number's BOM: {', '.join(invalid)}",
+            )
     else:
-        # Current path: materials are driven by today's plan for this line.
+        # Current path: requests are gated by this week's remaining quantity,
+        # not a daily limit. A material may be requested beyond today's plan as
+        # long as the week still has quantity left; it's blocked only once the
+        # week is fully used (remaining = 0). Materials not planned this week
+        # have no remaining quantity and are rejected the same way.
         today = datetime.now(UTC).date()
-        valid_codes = set(
-            db.scalars(
-                select(DailyPlan.material_code).where(
-                    DailyPlan.production_line_id == payload.production_line_id,
-                    DailyPlan.plan_date == today,
-                )
-            ).all()
+        remaining = _weekly_remaining_by_material(db, payload.production_line_id, today)
+        blocked = sorted(
+            {ln.material_code for ln in payload.lines if remaining.get(ln.material_code, 0.0) <= 0}
         )
-        guard_label = "today's plan for this line"
-
-    invalid = sorted(
-        {ln.material_code for ln in payload.lines if ln.material_code not in valid_codes}
-    )
-    if invalid:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            f"Materials not in {guard_label}: {', '.join(invalid)}",
-        )
+        if blocked:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Weekly quantity reached: {', '.join(blocked)}",
+            )
 
     request = Request(
         production_line_id=payload.production_line_id,

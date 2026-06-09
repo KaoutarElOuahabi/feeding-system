@@ -5,9 +5,9 @@ Reuses the `catalog` fixture: part PN-1 has BOM materials M1 (qty 2) and M2 (qty
 
 from datetime import UTC, datetime
 
+from app.models.master_data import DailyPlan
 from fastapi.testclient import TestClient
 
-from app.models.master_data import DailyPlan
 from tests.conftest import _TestingSession, access_token
 
 
@@ -101,12 +101,47 @@ def test_create_request_without_part_number_uses_daily_plan(client, seed_users, 
 
 def test_create_request_without_pn_rejects_unplanned_material(client, seed_users, catalog):
     line_id = catalog["line_active_id"]
-    _add_daily_plan(line_id, "M1", qty=100)  # only M1 is planned today
+    _add_daily_plan(line_id, "M1", qty=100)  # only M1 is planned this week
 
+    # M2 has no weekly plan -> no remaining quantity -> blocked.
     body = {"production_line_id": line_id, "lines": [{"material_code": "M2", "quantity": 1}]}
     r = client.post("/requests", json=body, headers=_auth(client))
     assert r.status_code == 400
-    assert "today's plan" in r.json()["detail"]
+    assert "Weekly quantity reached" in r.json()["detail"]
+
+
+def test_create_request_allows_exceeding_todays_plan(client, seed_users, catalog):
+    """A request may exceed today's plan as long as the week still has quantity."""
+    line_id = catalog["line_active_id"]
+    _add_daily_plan(line_id, "M1", qty=10)  # weekly total 10, nothing used yet
+
+    body = {"production_line_id": line_id, "lines": [{"material_code": "M1", "quantity": 50}]}
+    r = client.post("/requests", json=body, headers=_auth(client))
+    assert r.status_code == 201, r.text
+    assert r.json()["lines"][0]["quantity"] == 50.0
+
+
+def test_create_request_blocks_when_weekly_reached(client, seed_users, catalog):
+    """Once the week is fully used, further requests are blocked."""
+    line_id = catalog["line_active_id"]
+    _add_daily_plan(line_id, "M1", qty=100)
+
+    # First request consumes the whole week.
+    first = client.post(
+        "/requests",
+        json={"production_line_id": line_id, "lines": [{"material_code": "M1", "quantity": 100}]},
+        headers=_auth(client),
+    )
+    assert first.status_code == 201, first.text
+
+    # Now remaining = 0 -> blocked, regardless of how little is requested.
+    second = client.post(
+        "/requests",
+        json={"production_line_id": line_id, "lines": [{"material_code": "M1", "quantity": 1}]},
+        headers=_auth(client),
+    )
+    assert second.status_code == 400
+    assert "Weekly quantity reached" in second.json()["detail"]
 
 
 def test_create_request_rejects_nonpositive_quantity(client, seed_users, catalog):

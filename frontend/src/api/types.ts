@@ -42,9 +42,10 @@ export interface DailyPlanItem {
   material_code: string;
   description: string | null;
   uom: string | null;
-  qty_needed_today: number;
-  qty_requested_today: number;
-  qty_remaining: number; // max(needed - requested, 0)
+  qty_planned_today: number; // today's daily plan
+  qty_weekly_total: number; // sum of all planned days Mon–Sat this week
+  qty_weekly_used: number; // this week's non-cancelled requested quantity
+  qty_weekly_remaining: number; // max(weekly_total - weekly_used, 0)
   qty_in_stock: number; // summed across all storage locations (0 if none)
 }
 

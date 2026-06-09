@@ -1,16 +1,18 @@
 """Today's daily plan for a production line (read).
 
-For each material planned for today on the given line, reports how much is
-needed, how much has already been requested today, and how much remains.
+For each material planned for today on the given line, reports today's planned
+quantity plus the weekly picture: the week's total (Mon–Sat), how much has
+already been requested this week, and how much of the week remains.
 """
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.dates import plan_week_range, request_week_range
 from app.core.security import get_current_user
 from app.models.master_data import DailyPlan, Material
 from app.models.requests import Request, RequestLine, RequestLineStatus
@@ -26,24 +28,38 @@ def daily_plan_today(
     db: Session = Depends(get_db),
 ) -> list[DailyPlanItemRead]:
     # "Today" is the UTC calendar day, matching how request timestamps are stored
-    # (naive UTC). A half-open [start, next-day) range keeps this portable — no
-    # dialect-specific DATE() function.
+    # (naive UTC). The week windows share that same UTC Monday start.
     today = datetime.now(UTC).date()
-    day_start = datetime.combine(today, time.min)
-    day_end = day_start + timedelta(days=1)
+    plan_start, plan_end = plan_week_range(today)
+    req_start, req_end = request_week_range(today)
 
-    # How much of each material has already been requested today on this line.
+    # This week's total planned quantity per material (sum of the Mon–Sat rows).
+    weekly_total = (
+        select(
+            DailyPlan.material_code.label("material_code"),
+            func.sum(DailyPlan.qty_needed_today).label("qty_total"),
+        )
+        .where(
+            DailyPlan.production_line_id == line_id,
+            DailyPlan.plan_date >= plan_start,
+            DailyPlan.plan_date < plan_end,
+        )
+        .group_by(DailyPlan.material_code)
+        .subquery()
+    )
+
+    # How much of each material has already been requested this week on this line.
     # Cancelled lines don't count — cancelling frees the allowance back up.
-    requested = (
+    weekly_used = (
         select(
             RequestLine.material_code.label("material_code"),
-            func.sum(RequestLine.quantity).label("qty_requested"),
+            func.sum(RequestLine.quantity).label("qty_used"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .where(
             Request.production_line_id == line_id,
-            Request.created_at >= day_start,
-            Request.created_at < day_end,
+            Request.created_at >= req_start,
+            Request.created_at < req_end,
             RequestLine.status != RequestLineStatus.CANCELLED,
         )
         .group_by(RequestLine.material_code)
@@ -65,12 +81,14 @@ def daily_plan_today(
             DailyPlan.material_code,
             Material.description,
             Material.uom,
-            DailyPlan.qty_needed_today,
-            requested.c.qty_requested,
+            DailyPlan.qty_needed_today.label("qty_planned_today"),
+            weekly_total.c.qty_total,
+            weekly_used.c.qty_used,
             stock_summary.c.qty_in_stock,
         )
         .join(Material, Material.material_code == DailyPlan.material_code)
-        .outerjoin(requested, requested.c.material_code == DailyPlan.material_code)
+        .outerjoin(weekly_total, weekly_total.c.material_code == DailyPlan.material_code)
+        .outerjoin(weekly_used, weekly_used.c.material_code == DailyPlan.material_code)
         .outerjoin(stock_summary, stock_summary.c.material_code == DailyPlan.material_code)
         .where(
             DailyPlan.plan_date == today,
@@ -81,16 +99,20 @@ def daily_plan_today(
 
     items: list[DailyPlanItemRead] = []
     for row in rows:
-        needed = float(row.qty_needed_today)
-        requested_today = float(row.qty_requested) if row.qty_requested is not None else 0.0
+        planned_today = float(row.qty_planned_today)
+        # weekly_total normally includes today's row; fall back to today's plan
+        # for the unusual case where today is outside the Mon–Sat window.
+        weekly_total_qty = float(row.qty_total) if row.qty_total is not None else planned_today
+        weekly_used_qty = float(row.qty_used) if row.qty_used is not None else 0.0
         items.append(
             DailyPlanItemRead(
                 material_code=row.material_code,
                 description=row.description,
                 uom=row.uom,
-                qty_needed_today=needed,
-                qty_requested_today=requested_today,
-                qty_remaining=max(needed - requested_today, 0.0),
+                qty_planned_today=planned_today,
+                qty_weekly_total=weekly_total_qty,
+                qty_weekly_used=weekly_used_qty,
+                qty_weekly_remaining=max(weekly_total_qty - weekly_used_qty, 0.0),
                 qty_in_stock=float(row.qty_in_stock) if row.qty_in_stock is not None else 0.0,
             )
         )
