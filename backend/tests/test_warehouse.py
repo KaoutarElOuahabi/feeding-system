@@ -2,10 +2,11 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime
 
 import app.models  # noqa: F401
 from app.core.database import Base
-from app.models.master_data import Material, ProductionLine
+from app.models.master_data import DailyPlan, Material, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
 from app.services import warehouse as warehouse_service
@@ -14,7 +15,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from tests.conftest import access_token
+from tests.conftest import _TestingSession, access_token
 
 
 def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
@@ -22,6 +23,24 @@ def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
 
 
 def _create_request_as_tl(client, catalog, materials):
+    # Per-PN plan so the weekly gate lets these materials through.
+    db = _TestingSession()
+    try:
+        today = datetime.now(UTC).date()
+        for code in materials:
+            db.add(
+                DailyPlan(
+                    plan_date=today,
+                    production_line_id=catalog["line_active_id"],
+                    part_number_id=catalog["part_number_id"],
+                    material_code=code,
+                    qty_needed_today=1000,
+                )
+            )
+        db.commit()
+    finally:
+        db.close()
+
     body = {
         "production_line_id": catalog["line_active_id"],
         "part_number_id": catalog["part_number_id"],

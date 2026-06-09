@@ -4,23 +4,30 @@ Weekly Feeding Plan Importer
 Reads the "ROH Planning" sheet from your weekly Excel file
 (e.g. weekly_feeding_data_.xlsx) and loads it into the app database.
 
+It populates, keeping the part-number (FERT) dimension:
+  - production_lines      (Production line column)
+  - materials             (ROH & HALB + description + UoM)
+  - part_numbers          (FERT -> line)
+  - bom                   (FERT -> material, qty per unit)
+  - daily_plan            (per line + PART NUMBER + material + day)
+
+Weekly limits are tracked per (part_number, material), so the daily_plan rows
+are kept per FERT rather than pooled across FERTs.
+
 Run once per week, after you receive the new planning file:
     python ingest_weekly_plan.py "C:\\path\\to\\weekly_feeding_data_W25.xlsx"
-
-Requirements (already installed if you followed the project setup):
-    pip install pandas openpyxl sqlalchemy python-dotenv
 
 Run from the backend/ folder so it finds your .env file.
 """
 
-import sys
 import os
+import sys
 from datetime import datetime
 from pathlib import Path
 
 import pandas as pd
-from sqlalchemy import create_engine, text
 from dotenv import load_dotenv
+from sqlalchemy import create_engine, text
 
 # ---------------------------------------------------------------------------
 # Config
@@ -28,16 +35,16 @@ from dotenv import load_dotenv
 SHEET_NAME = "ROH Planning"
 
 # Column names in the Excel file — change only if your file headers change
-COL_FERT        = "FERT"
+COL_FERT        = "FERT"               # the part number (column A)
 COL_LINE        = "Production line"
-COL_MATERIAL    = "ROH & HALB"
+COL_MATERIAL    = "ROH & HALB"         # the raw material (column C)
 COL_DESCRIPTION = "Material description"
 COL_QTY_PER     = "Component Quantity Needed"
 COL_UOM         = "Component UoM"
 # The remaining columns are dates (datetime objects) — detected automatically
 
-# Lines to skip (cleanup / placeholder values in the file)
-SKIP_LINE_VALUES = {"0", "", "nan", None}
+# Values that mean "no real line / part number" (cleanup / placeholder rows)
+SKIP_VALUES = {"0", "", "nan", "None", None}
 # ---------------------------------------------------------------------------
 
 
@@ -56,11 +63,11 @@ def load_env_db():
     return url
 
 
-def read_plan(filepath: str) -> pd.DataFrame:
-    """
-    Read the ROH Planning sheet and return a clean DataFrame with columns:
-    plan_date | line_name | material_code | description | uom | qty_needed
-    One row per (date, line, material) — shared RMs are aggregated (summed).
+def read_plan(filepath: str) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Read the ROH Planning sheet and return (daily_df, bom_df).
+
+    daily_df: one row per (line, part_number, material, date) with qty_needed > 0.
+    bom_df:   one row per (line, part_number, material) with description/uom/qty_per.
     """
     print(f"Reading: {filepath}")
     df = pd.read_excel(
@@ -69,7 +76,6 @@ def read_plan(filepath: str) -> pd.DataFrame:
         dtype={COL_FERT: str, COL_MATERIAL: str},
     )
 
-    # Identify the date columns (any column with a datetime header)
     date_cols = [c for c in df.columns if isinstance(c, datetime)]
     if not date_cols:
         raise ValueError(
@@ -77,151 +83,179 @@ def read_plan(filepath: str) -> pd.DataFrame:
             "Expected columns with datetime headers (e.g. 2026-06-08)."
         )
     print(f"  Found {len(date_cols)} date columns: "
-          f"{date_cols[0].date()} → {date_cols[-1].date()}")
+          f"{date_cols[0].date()} -> {date_cols[-1].date()}")
 
-    # Clean up
-    df[COL_MATERIAL] = df[COL_MATERIAL].astype(str).str.strip()
-    df[COL_LINE]     = df[COL_LINE].astype(str).str.strip()
-    df[COL_UOM]      = df[COL_UOM].fillna("PC").astype(str).str.strip()
+    # Clean up (material codes stay strings — leading zeros matter).
+    df[COL_FERT]        = df[COL_FERT].astype(str).str.strip()
+    df[COL_MATERIAL]    = df[COL_MATERIAL].astype(str).str.strip()
+    df[COL_LINE]        = df[COL_LINE].astype(str).str.strip()
+    df[COL_UOM]         = df[COL_UOM].fillna("PC").astype(str).str.strip()
     df[COL_DESCRIPTION] = df[COL_DESCRIPTION].fillna("").astype(str).str.strip()
+    df[COL_QTY_PER]     = pd.to_numeric(df[COL_QTY_PER], errors="coerce")
 
-    # Skip rows with no real line name
-    df = df[~df[COL_LINE].isin(SKIP_LINE_VALUES)]
+    # Skip rows with no real line or no real part number.
+    df = df[~df[COL_LINE].isin(SKIP_VALUES)]
+    df = df[~df[COL_FERT].isin(SKIP_VALUES)]
 
-    # Melt date columns into rows: one row per (line, material, date)
-    id_cols = [COL_LINE, COL_MATERIAL, COL_DESCRIPTION, COL_UOM]
+    # BOM: one row per (line, FERT, material) with its qty-per and metadata.
+    bom_df = (
+        df[[COL_LINE, COL_FERT, COL_MATERIAL, COL_DESCRIPTION, COL_UOM, COL_QTY_PER]]
+        .drop_duplicates(subset=[COL_LINE, COL_FERT, COL_MATERIAL])
+        .rename(columns={
+            COL_LINE:        "line_name",
+            COL_FERT:        "part_number",
+            COL_MATERIAL:    "material_code",
+            COL_DESCRIPTION: "description",
+            COL_UOM:         "uom",
+            COL_QTY_PER:     "qty_per_unit",
+        })
+    )
+
+    # Daily plan: melt the date columns, keep planned quantities, per FERT.
     melted = df.melt(
-        id_vars=id_cols,
+        id_vars=[COL_LINE, COL_FERT, COL_MATERIAL],
         value_vars=date_cols,
         var_name="plan_date",
         value_name="qty_needed",
     )
-
-    # Keep only rows with a real planned quantity
     melted["qty_needed"] = pd.to_numeric(melted["qty_needed"], errors="coerce").fillna(0)
     melted = melted[melted["qty_needed"] > 0]
 
-    # Aggregate shared RMs: same material + line + date from multiple FERTs → SUM
-    result = (
+    daily_df = (
         melted
-        .groupby([COL_LINE, COL_MATERIAL, COL_DESCRIPTION, COL_UOM, "plan_date"],
-                 as_index=False)["qty_needed"]
+        .groupby([COL_LINE, COL_FERT, COL_MATERIAL, "plan_date"], as_index=False)["qty_needed"]
         .sum()
+        .rename(columns={
+            COL_LINE:     "line_name",
+            COL_FERT:     "part_number",
+            COL_MATERIAL: "material_code",
+        })
     )
-    result = result.rename(columns={
-        COL_LINE:        "line_name",
-        COL_MATERIAL:    "material_code",
-        COL_DESCRIPTION: "description",
-        COL_UOM:         "uom",
-    })
-    result["plan_date"] = result["plan_date"].dt.date
+    daily_df["plan_date"] = daily_df["plan_date"].dt.date
 
-    print(f"  {len(result)} plan rows after aggregation "
-          f"({result['line_name'].nunique()} lines, "
-          f"{result['material_code'].nunique()} materials, "
-          f"{result['plan_date'].nunique()} days)")
-    return result
+    print(f"  {len(bom_df)} BOM rows "
+          f"({bom_df['line_name'].nunique()} lines, "
+          f"{bom_df['part_number'].nunique()} part numbers, "
+          f"{bom_df['material_code'].nunique()} materials)")
+    print(f"  {len(daily_df)} daily_plan rows "
+          f"({daily_df['plan_date'].nunique()} days)")
+    return daily_df, bom_df
 
 
-def upsert_plan(engine, df: pd.DataFrame) -> None:
+def _get_or_create_id(conn, select_sql, insert_sql, params):
+    """Return an existing row id, inserting first if it doesn't exist."""
+    row = conn.execute(text(select_sql), params).first()
+    if row:
+        return row[0]
+    conn.execute(text(insert_sql), params)
+    return conn.execute(text(select_sql), params).first()[0]
+
+
+def upsert_plan(engine, daily_df: pd.DataFrame, bom_df: pd.DataFrame) -> None:
+    """Write lines, materials, part numbers, BOM and the daily plan.
+
+    daily_plan rows for the dates in this file are deleted and re-inserted, so
+    re-importing the same week is safe and replaces the old plan.
     """
-    Write the plan to the database:
-    - Auto-create production_lines and materials that don't exist yet.
-    - Delete and re-insert daily_plan rows for the dates in this file
-      (safe to re-run — replaces the old plan for the same week).
-    """
-    dates_in_file = sorted(df["plan_date"].unique())
+    dates_in_file = sorted(daily_df["plan_date"].unique())
 
     with engine.begin() as conn:
-        # 1. Ensure production_lines exist, build a name → id map
-        line_ids = {}
-        for line_name in df["line_name"].unique():
-            row = conn.execute(
-                text("SELECT id FROM production_lines WHERE name = :n"),
-                {"n": line_name}
-            ).first()
-            if row:
-                line_ids[line_name] = row[0]
-            else:
-                result = conn.execute(
-                    text("INSERT INTO production_lines (name, is_active) "
-                         "VALUES (:n, 1) RETURNING id"),
-                    {"n": line_name}
-                )
-                # SQLite uses lastrowid; SQL Server uses OUTPUT — handle both
-                inserted = result.first()
-                if inserted:
-                    line_ids[line_name] = inserted[0]
-                else:
-                    line_ids[line_name] = conn.execute(
-                        text("SELECT id FROM production_lines WHERE name = :n"),
-                        {"n": line_name}
-                    ).first()[0]
-                print(f"  Created production line: {line_name}")
+        # 1. Production lines.
+        line_ids: dict[str, int] = {}
+        for line_name in bom_df["line_name"].unique():
+            line_ids[line_name] = _get_or_create_id(
+                conn,
+                "SELECT id FROM production_lines WHERE name = :n",
+                "INSERT INTO production_lines (name, is_active) VALUES (:n, 1)",
+                {"n": line_name},
+            )
 
-        # 2. Ensure materials exist with correct description and uom
-        mat_info = (
-            df.groupby("material_code")
-            .first()[["description", "uom"]]
-            .reset_index()
-        )
+        # 2. Materials (refresh description/uom in case they changed).
+        mat_info = bom_df.groupby("material_code").first()[["description", "uom"]].reset_index()
         for _, row in mat_info.iterrows():
-            existing = conn.execute(
-                text("SELECT material_code FROM materials "
-                     "WHERE material_code = :mc"),
-                {"mc": row["material_code"]}
+            exists = conn.execute(
+                text("SELECT 1 FROM materials WHERE material_code = :mc"),
+                {"mc": row["material_code"]},
             ).first()
-            if existing:
-                # Update description/uom in case they changed
+            if exists:
                 conn.execute(
                     text("UPDATE materials SET description = :d, uom = :u "
                          "WHERE material_code = :mc"),
-                    {"d": row["description"], "u": row["uom"],
-                     "mc": row["material_code"]}
+                    {"d": row["description"], "u": row["uom"], "mc": row["material_code"]},
                 )
             else:
                 conn.execute(
-                    text("INSERT INTO materials "
-                         "(material_code, description, uom) "
+                    text("INSERT INTO materials (material_code, description, uom) "
                          "VALUES (:mc, :d, :u)"),
-                    {"mc": row["material_code"], "d": row["description"],
-                     "u": row["uom"]}
+                    {"mc": row["material_code"], "d": row["description"], "u": row["uom"]},
                 )
 
-        # 3. Delete existing daily_plan rows for the dates in this file
-        #    so re-importing the same week is safe and clean.
-        for d in dates_in_file:
-            conn.execute(
-                text("DELETE FROM daily_plan WHERE plan_date = :d"),
-                {"d": d}
+        # 3. Part numbers (FERT -> line).
+        pn_ids: dict[tuple[str, str], int] = {}
+        for _, row in bom_df[["part_number", "line_name"]].drop_duplicates().iterrows():
+            lid = line_ids[row["line_name"]]
+            pn_ids[(row["part_number"], row["line_name"])] = _get_or_create_id(
+                conn,
+                "SELECT id FROM part_numbers WHERE part_number = :pn AND production_line_id = :lid",
+                "INSERT INTO part_numbers (part_number, production_line_id) VALUES (:pn, :lid)",
+                {"pn": row["part_number"], "lid": lid},
             )
 
-        # 4. Insert the new plan rows
-        inserted_count = 0
-        for _, row in df.iterrows():
-            line_id = line_ids.get(row["line_name"])
-            if not line_id:
+        # 4. BOM (FERT -> material, qty per unit).
+        bom_count = 0
+        for _, row in bom_df.iterrows():
+            pn_id = pn_ids[(row["part_number"], row["line_name"])]
+            qty_per = None if pd.isna(row["qty_per_unit"]) else float(row["qty_per_unit"])
+            exists = conn.execute(
+                text("SELECT 1 FROM bom WHERE part_number_id = :pid AND material_code = :mc"),
+                {"pid": pn_id, "mc": row["material_code"]},
+            ).first()
+            if exists:
+                conn.execute(
+                    text("UPDATE bom SET qty_per_unit = :q "
+                         "WHERE part_number_id = :pid AND material_code = :mc"),
+                    {"q": qty_per, "pid": pn_id, "mc": row["material_code"]},
+                )
+            else:
+                conn.execute(
+                    text("INSERT INTO bom (part_number_id, material_code, qty_per_unit) "
+                         "VALUES (:pid, :mc, :q)"),
+                    {"pid": pn_id, "mc": row["material_code"], "q": qty_per},
+                )
+                bom_count += 1
+
+        # 5. daily_plan: clear the file's dates, then insert per part number.
+        for d in dates_in_file:
+            conn.execute(text("DELETE FROM daily_plan WHERE plan_date = :d"), {"d": d})
+
+        inserted = 0
+        for _, row in daily_df.iterrows():
+            lid = line_ids.get(row["line_name"])
+            pn_id = pn_ids.get((row["part_number"], row["line_name"]))
+            if not lid or not pn_id:
                 continue
             conn.execute(
                 text("""
                     INSERT INTO daily_plan
-                        (plan_date, production_line_id, material_code,
-                         qty_needed_today, created_at)
-                    VALUES (:d, :lid, :mc, :qty, :ts)
+                        (plan_date, production_line_id, part_number_id,
+                         material_code, qty_needed_today, created_at)
+                    VALUES (:d, :lid, :pid, :mc, :qty, :ts)
                 """),
                 {
                     "d":   row["plan_date"],
-                    "lid": line_id,
+                    "lid": lid,
+                    "pid": pn_id,
                     "mc":  row["material_code"],
                     "qty": float(row["qty_needed"]),
                     "ts":  datetime.utcnow(),
-                }
+                },
             )
-            inserted_count += 1
+            inserted += 1
 
-        print(f"  Inserted {inserted_count} daily_plan rows "
+        print(f"  Upserted {len(pn_ids)} part numbers, {bom_count} new BOM rows.")
+        print(f"  Inserted {inserted} daily_plan rows "
               f"for {len(dates_in_file)} days "
-              f"({dates_in_file[0]} → {dates_in_file[-1]})")
+              f"({dates_in_file[0]} -> {dates_in_file[-1]}).")
 
 
 def log_import(engine, filepath, rows, status, message):
@@ -231,8 +265,7 @@ def log_import(engine, filepath, rows, status, message):
                 text("INSERT INTO stock_import_log "
                      "(source_file, rows_loaded, status, message) "
                      "VALUES (:s, :r, :st, :m)"),
-                {"s": str(filepath), "r": rows,
-                 "st": status, "m": message}
+                {"s": str(filepath), "r": rows, "st": status, "m": message},
             )
     except Exception:
         pass  # logging failure should not break the import
@@ -241,8 +274,6 @@ def log_import(engine, filepath, rows, status, message):
 def main():
     if len(sys.argv) < 2:
         print("Usage: python ingest_weekly_plan.py <path_to_excel_file>")
-        print("Example: python ingest_weekly_plan.py "
-              '"C:\\Downloads\\weekly_feeding_data_W25.xlsx"')
         sys.exit(1)
 
     filepath = sys.argv[1]
@@ -250,19 +281,17 @@ def main():
         print(f"File not found: {filepath}")
         sys.exit(1)
 
-    db_url = load_env_db()
-    engine = create_engine(db_url)
-
+    engine = create_engine(load_env_db())
     try:
-        df = read_plan(filepath)
-        upsert_plan(engine, df)
-        log_import(engine, filepath, len(df), "OK",
-                   f"Weekly plan imported: {len(df)} rows")
-        print(f"\n✓ Import complete at {datetime.now():%Y-%m-%d %H:%M}")
-
+        daily_df, bom_df = read_plan(filepath)
+        upsert_plan(engine, daily_df, bom_df)
+        log_import(engine, filepath, len(daily_df), "OK",
+                   f"Weekly plan imported: {len(daily_df)} daily rows, "
+                   f"{bom_df['part_number'].nunique()} part numbers")
+        print(f"\nImport complete at {datetime.now():%Y-%m-%d %H:%M}")
     except Exception as exc:
         log_import(engine, filepath, 0, "FAILED", str(exc))
-        print(f"\n✗ Import failed: {exc}")
+        print(f"\nImport failed: {exc}")
         raise
 
 

@@ -12,7 +12,9 @@ from sqlalchemy import (
     ForeignKey,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
+    false,
     func,
     text,
     true,
@@ -85,6 +87,13 @@ class DailyPlan(Base):
     production_line_id: Mapped[int] = mapped_column(
         ForeignKey("production_lines.id"), nullable=False
     )
+    # Which FERT (part number) this demand belongs to. Weekly limits are tracked
+    # per part_number + material (Stage A), so the same shared RM can have a
+    # separate allowance under each PN. Nullable for the legacy line-level path
+    # and the no-plan case.
+    part_number_id: Mapped[int | None] = mapped_column(
+        ForeignKey("part_numbers.id")
+    )
     material_code: Mapped[str] = mapped_column(
         ForeignKey("materials.material_code"), nullable=False
     )
@@ -93,7 +102,55 @@ class DailyPlan(Base):
         DateTime, nullable=False, server_default=func.now()
     )
 
-    # One plan row per material per line per day.
+    # One plan row per material per part number per line per day.
     __table_args__ = (
-        UniqueConstraint("plan_date", "production_line_id", "material_code"),
+        UniqueConstraint(
+            "plan_date",
+            "production_line_id",
+            "part_number_id",
+            "material_code",
+            name="uq_daily_plan_pn",
+        ),
+    )
+
+
+class WeeklyAdjustment(Base):
+    """Manual freeze/release override of a PN+material's weekly remaining.
+
+    Set by procurement/admin. ``manual_adjustment`` is signed: negative reduces
+    the weekly allowance (the formula's manual_reduction), positive adds to it
+    (procurement_added / a release). ``frozen`` hard-forces remaining to 0
+    regardless of plan. Keyed per ISO week (Monday), so it resets when the new
+    week's plan is imported.
+
+        weekly_remaining = 0 if frozen
+                           else max(weekly_total - weekly_used + manual_adjustment, 0)
+    """
+
+    __tablename__ = "weekly_adjustments"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    week_start: Mapped[date] = mapped_column(Date, nullable=False)  # Monday
+    part_number_id: Mapped[int] = mapped_column(
+        ForeignKey("part_numbers.id"), nullable=False
+    )
+    material_code: Mapped[str] = mapped_column(
+        ForeignKey("materials.material_code"), nullable=False
+    )
+    manual_adjustment: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), nullable=False, server_default=text("0")
+    )
+    frozen: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
+    set_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    comment: Mapped[str | None] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+
+    __table_args__ = (
+        UniqueConstraint(
+            "week_start", "part_number_id", "material_code", name="uq_weekly_adj"
+        ),
     )

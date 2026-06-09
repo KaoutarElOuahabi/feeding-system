@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 
 from app.models.master_data import DailyPlan
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from tests.conftest import _TestingSession, access_token
 
@@ -16,6 +17,7 @@ def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
 
 
 def _add_daily_plan(line_id: int, material_code: str, qty: float = 100) -> None:
+    """Line-level plan row (no part number) for the legacy line path."""
     db = _TestingSession()
     try:
         db.add(
@@ -31,11 +33,41 @@ def _add_daily_plan(line_id: int, material_code: str, qty: float = 100) -> None:
         db.close()
 
 
+def _ensure_pn_plan(catalog, materials=("M1", "M2"), qty: float = 1000) -> None:
+    """Per-PN plan rows so the catalog part number has weekly quantity to request."""
+    db = _TestingSession()
+    try:
+        today = datetime.now(UTC).date()
+        for mc in materials:
+            exists = db.scalar(
+                select(DailyPlan).where(
+                    DailyPlan.plan_date == today,
+                    DailyPlan.production_line_id == catalog["line_active_id"],
+                    DailyPlan.part_number_id == catalog["part_number_id"],
+                    DailyPlan.material_code == mc,
+                )
+            )
+            if exists is None:
+                db.add(
+                    DailyPlan(
+                        plan_date=today,
+                        production_line_id=catalog["line_active_id"],
+                        part_number_id=catalog["part_number_id"],
+                        material_code=mc,
+                        qty_needed_today=qty,
+                    )
+                )
+        db.commit()
+    finally:
+        db.close()
+
+
 def _create_request(client, catalog, lines=None, headers=None):
     if lines is None:
         lines = [{"material_code": "M1", "quantity": 5}]
     if headers is None:
         headers = _auth(client)  # pass headers={} explicitly to test the no-auth case
+    _ensure_pn_plan(catalog)  # PN path is gated by weekly remaining
     body = {
         "production_line_id": catalog["line_active_id"],
         "part_number_id": catalog["part_number_id"],
@@ -142,6 +174,51 @@ def test_create_request_blocks_when_weekly_reached(client, seed_users, catalog):
     )
     assert second.status_code == 400
     assert "Weekly quantity reached" in second.json()["detail"]
+
+
+def test_create_request_pn_blocks_when_weekly_zero(client, seed_users, catalog):
+    """A BOM material with no plan this week has 0 weekly remaining -> blocked."""
+    # No _ensure_pn_plan: M1 is in the BOM but not planned this week.
+    body = {
+        "production_line_id": catalog["line_active_id"],
+        "part_number_id": catalog["part_number_id"],
+        "lines": [{"material_code": "M1", "quantity": 1}],
+    }
+    r = client.post("/requests", json=body, headers=_auth(client))
+    assert r.status_code == 400
+    assert "Weekly quantity reached" in r.json()["detail"]
+
+
+def test_create_request_pn_double_send_guard(client, seed_users, catalog):
+    """Second send for the same PN the same day is blocked (409)."""
+    _ensure_pn_plan(catalog)
+    body = {
+        "production_line_id": catalog["line_active_id"],
+        "part_number_id": catalog["part_number_id"],
+        "lines": [{"material_code": "M1", "quantity": 5}],
+    }
+    first = client.post("/requests", json=body, headers=_auth(client))
+    assert first.status_code == 201, first.text
+
+    second = client.post("/requests", json=body, headers=_auth(client))
+    assert second.status_code == 409
+    assert "Already sent today" in second.json()["detail"]
+
+
+def test_create_request_pn_resend_allowed_after_cancel(client, seed_users, catalog):
+    """Cancelling the open request frees the PN to be sent again."""
+    _ensure_pn_plan(catalog)
+    body = {
+        "production_line_id": catalog["line_active_id"],
+        "part_number_id": catalog["part_number_id"],
+        "lines": [{"material_code": "M1", "quantity": 5}],
+    }
+    first = client.post("/requests", json=body, headers=_auth(client))
+    line_id = first.json()["lines"][0]["id"]
+    client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))
+
+    again = client.post("/requests", json=body, headers=_auth(client))
+    assert again.status_code == 201, again.text
 
 
 def test_create_request_rejects_nonpositive_quantity(client, seed_users, catalog):

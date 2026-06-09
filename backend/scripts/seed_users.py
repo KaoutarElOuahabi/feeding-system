@@ -22,7 +22,7 @@ from app.core.database import SessionLocal
 from app.core.security import hash_password
 from app.models.master_data import Bom, DailyPlan, Material, PartNumber, ProductionLine
 from app.models.stock import Stock
-from app.models.users import User
+from app.models.users import User, UserLine
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
@@ -136,6 +136,7 @@ def seed_catalog(db: Session) -> dict[str, int]:
         "bom": 0,
         "stock": 0,
         "daily_plan": 0,
+        "user_lines": 0,
     }
 
     lines: dict[str, ProductionLine] = {}
@@ -152,6 +153,7 @@ def seed_catalog(db: Session) -> dict[str, int]:
         )
         counts["materials"] += int(created)
 
+    parts_by_code: dict[str, PartNumber] = {}
     for pn_code, (line_name, desc, bom_rows) in PART_NUMBERS.items():
         part, created = _get_or_create(
             db,
@@ -160,6 +162,7 @@ def seed_catalog(db: Session) -> dict[str, int]:
             production_line_id=lines[line_name].id,
             defaults={"description": desc},
         )
+        parts_by_code[pn_code] = part
         counts["part_numbers"] += int(created)
         for material_code, qty in bom_rows:
             _, bom_created = _get_or_create(
@@ -170,6 +173,13 @@ def seed_catalog(db: Session) -> dict[str, int]:
                 defaults={"qty_per_unit": qty},
             )
             counts["bom"] += int(bom_created)
+
+    def _part_for(line_name: str, material_code: str) -> PartNumber | None:
+        """First seeded PN on this line whose BOM contains the material."""
+        for pn_code, (pn_line, _desc, bom_rows) in PART_NUMBERS.items():
+            if pn_line == line_name and any(mc == material_code for mc, _ in bom_rows):
+                return parts_by_code[pn_code]
+        return None
 
     for material_code, rows in STOCK.items():
         for storage_type, storage_bin, qty in rows:
@@ -184,17 +194,31 @@ def seed_catalog(db: Session) -> dict[str, int]:
             counts["stock"] += int(created)
 
     # Today's plan (UTC day, matching how request timestamps are stored).
+    # Weekly limits are per (part_number, material), so attach each plan row to
+    # the part number that uses that material.
     today = datetime.now(UTC).date()
     for line_name, material_code, qty_needed in DAILY_PLAN:
+        part = _part_for(line_name, material_code)
         _, created = _get_or_create(
             db,
             DailyPlan,
             plan_date=today,
             production_line_id=lines[line_name].id,
+            part_number_id=part.id if part else None,
             material_code=material_code,
             defaults={"qty_needed_today": qty_needed},
         )
         counts["daily_plan"] += int(created)
+
+    # Assign the test team leader to both seeded lines so they appear in the
+    # scoped line dropdown.
+    team_leader = db.scalar(select(User).where(User.personnel_id == "5260"))
+    if team_leader is not None:
+        for line in lines.values():
+            _, created = _get_or_create(
+                db, UserLine, user_id=team_leader.id, line_id=line.id
+            )
+            counts["user_lines"] += int(created)
 
     return counts
 

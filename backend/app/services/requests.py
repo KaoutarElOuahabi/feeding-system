@@ -3,7 +3,7 @@
 Kept database-agnostic: ORM models and SQLAlchemy Core only, no raw SQL.
 """
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, time, timedelta
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -15,11 +15,41 @@ from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
 from app.schemas.requests import RequestCreate
+from app.services import planning
 
 
 def _utcnow_naive() -> datetime:
     # Store naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _guard_double_send(db: Session, line_id: int, part_number_id: int) -> None:
+    """One open request per part number per day.
+
+    Once a PN has been sent today (any non-cancelled line), block a second send so
+    the team leader adds to the existing request or cancels it first.
+    """
+    today = datetime.now(UTC).date()
+    day_start = datetime.combine(today, time.min)
+    day_end = day_start + timedelta(days=1)
+    existing = db.scalar(
+        select(Request.id)
+        .join(RequestLine, RequestLine.request_id == Request.id)
+        .where(
+            Request.production_line_id == line_id,
+            Request.part_number_id == part_number_id,
+            Request.created_at >= day_start,
+            Request.created_at < day_end,
+            RequestLine.status != RequestLineStatus.CANCELLED,
+        )
+        .limit(1)
+    )
+    if existing is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Already sent today for this part number — "
+            "add to the existing request or cancel it first.",
+        )
 
 
 def _weekly_remaining_by_material(
@@ -78,7 +108,7 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Production line not found")
 
     if payload.part_number_id is not None:
-        # Legacy path: validate materials against the part number's BOM.
+        # Stage A path: line -> part number -> materials, gated per (PN, material).
         part = db.get(PartNumber, payload.part_number_id)
         if part is None:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Part number not found")
@@ -87,6 +117,11 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
                 status.HTTP_400_BAD_REQUEST,
                 "Part number does not belong to the given production line",
             )
+
+        # Block a second send for the same PN today (add-to-existing or cancel).
+        _guard_double_send(db, payload.production_line_id, part.id)
+
+        # Materials must belong to this part number's BOM.
         valid_codes = set(
             db.scalars(
                 select(Bom.material_code).where(Bom.part_number_id == part.id)
@@ -99,6 +134,19 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Materials not in this part number's BOM: {', '.join(invalid)}",
+            )
+
+        # Weekly gate, per (PN, material): a material may be requested beyond
+        # today's plan as long as the week still has quantity; blocked only once
+        # its weekly remaining hits 0 (covers frozen and not-planned-this-week).
+        remaining = planning.weekly_remaining_by_pn_material(db, part.id)
+        blocked = sorted(
+            {ln.material_code for ln in payload.lines if remaining.get(ln.material_code, 0.0) <= 0}
+        )
+        if blocked:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"Weekly quantity reached: {', '.join(blocked)}",
             )
     else:
         # Current path: requests are gated by this week's remaining quantity,

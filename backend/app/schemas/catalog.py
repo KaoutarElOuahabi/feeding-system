@@ -32,6 +32,23 @@ class MaterialStockRead(BaseModel):
     stock_last_updated: datetime | None
 
 
+class PartMaterialPlanRead(BaseModel):
+    """One of a part number's materials with its weekly quantity picture.
+
+    Used by the team-leader Production New screen. NO stock is exposed here —
+    team leaders see only planned/remaining; stock stays on the warehouse side.
+    Weekly limits are per (part_number, material).
+    """
+
+    material_code: str
+    description: str | None
+    uom: str | None
+    qty_planned_today: float  # today's plan for this PN+material
+    qty_weekly_total: float  # sum of the PN+material's planned days Mon–Sat
+    qty_weekly_used: float  # this week's non-cancelled requests for this PN+material
+    qty_weekly_remaining: float  # 0 if frozen else max(total - used + adjustment, 0)
+
+
 class DailyPlanItemRead(BaseModel):
     """One material planned today for a line, tracked against the weekly quantity.
 

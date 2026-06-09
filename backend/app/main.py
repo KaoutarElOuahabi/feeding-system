@@ -11,6 +11,7 @@ from app.core.errors import register_exception_handlers
 from app.core.logging import RequestIDMiddleware, configure_logging
 from app.core.rate_limit import limiter
 from app.routers import (
+    admin,
     auth,
     daily_plan,
     health,
@@ -56,6 +57,7 @@ def create_app() -> FastAPI:
     app.include_router(daily_plan.router)
     app.include_router(requests.router)
     app.include_router(warehouse.router)
+    app.include_router(admin.router)
 
     return app
 

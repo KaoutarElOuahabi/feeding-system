@@ -9,8 +9,9 @@ from app.core.dates import plan_week_range
 from app.core.security import hash_password
 from app.models.master_data import DailyPlan
 from app.models.requests import Request, RequestLine, RequestLineStatus
-from app.models.users import User
+from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from tests.conftest import TEST_PASSWORD, _TestingSession, access_token
 
@@ -19,19 +20,46 @@ def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token(client, personnel_id)}"}
 
 
+def _assign_lines(personnel_id: str, line_ids: list[int]) -> None:
+    db = _TestingSession()
+    try:
+        uid = db.scalar(select(User.id).where(User.personnel_id == personnel_id))
+        for line_id in line_ids:
+            db.add(UserLine(user_id=uid, line_id=line_id))
+        db.commit()
+    finally:
+        db.close()
+
+
 # --- /production-lines -------------------------------------------------------
 def test_production_lines_requires_auth(client):
     assert client.get("/production-lines").status_code == 401
 
 
 def test_production_lines_lists_only_active(client, seed_users, catalog):
+    # Team leaders see only assigned lines; assign both, inactive is still excluded.
+    _assign_lines("5260", [catalog["line_active_id"], catalog["line_inactive_id"]])
     r = client.get("/production-lines", headers=_auth(client))
     assert r.status_code == 200
     data = r.json()
     names = [item["name"] for item in data]
     assert "Line A" in names
-    assert "Line Z" not in names  # inactive excluded
+    assert "Line Z" not in names  # inactive excluded even though assigned
     assert all(item["is_active"] for item in data)
+
+
+def test_production_lines_empty_when_team_leader_unassigned(client, seed_users, catalog):
+    r = client.get("/production-lines", headers=_auth(client))  # 5260, no assignment
+    assert r.status_code == 200
+    assert r.json() == []
+
+
+def test_production_lines_admin_sees_all_active(client, seed_users, catalog):
+    r = client.get("/production-lines", headers=_auth(client, "1000"))  # admin
+    assert r.status_code == 200
+    names = [item["name"] for item in r.json()]
+    assert "Line A" in names  # admin is not scoped to assignments
+    assert "Line Z" not in names
 
 
 # --- /part-numbers ----------------------------------------------------------
@@ -252,3 +280,48 @@ def test_daily_plan_weekly_remaining_never_negative(client, seed_users, catalog)
     item = r.json()[0]
     assert item["qty_weekly_used"] == 25.0
     assert item["qty_weekly_remaining"] == 0.0
+
+
+# --- /part-numbers/{id}/materials (Stage A: PN plan, no stock) ----------------
+def test_part_number_materials_weekly_no_stock(client, seed_users, catalog):
+    line_id = catalog["line_active_id"]
+    pn = catalog["part_number_id"]
+    _assign_lines("5260", [line_id])
+
+    db = _TestingSession()
+    try:
+        today = datetime.now(UTC).date()
+        db.add(
+            DailyPlan(
+                plan_date=today,
+                production_line_id=line_id,
+                part_number_id=pn,
+                material_code="M1",
+                qty_needed_today=100,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.get(f"/part-numbers/{pn}/materials", headers=_auth(client))
+    assert r.status_code == 200
+    items = {i["material_code"]: i for i in r.json()}
+    assert "M1" in items
+    m1 = items["M1"]
+    assert m1["qty_planned_today"] == 100.0
+    assert m1["qty_weekly_total"] == 100.0
+    assert m1["qty_weekly_remaining"] == 100.0
+    # Stock is hidden from team leaders on this screen.
+    assert "qty_in_stock" not in m1
+
+
+def test_part_number_materials_forbidden_when_line_not_assigned(client, seed_users, catalog):
+    pn = catalog["part_number_id"]  # 5260 has no assignment for Line A
+    r = client.get(f"/part-numbers/{pn}/materials", headers=_auth(client))
+    assert r.status_code == 403
+
+
+def test_part_number_materials_404_for_unknown_pn(client, seed_users, catalog):
+    r = client.get("/part-numbers/999999/materials", headers=_auth(client))
+    assert r.status_code == 404

@@ -49,6 +49,18 @@ export interface DailyPlanItem {
   qty_in_stock: number; // summed across all storage locations (0 if none)
 }
 
+// One of a part number's materials with its weekly quantity picture.
+// No stock here — team leaders see only planned/remaining (limit is per PN+material).
+export interface PartMaterialPlan {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  qty_planned_today: number;
+  qty_weekly_total: number;
+  qty_weekly_used: number;
+  qty_weekly_remaining: number;
+}
+
 // ---- Requests ----
 
 export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'CONFIRMED' | 'CANCELLED';

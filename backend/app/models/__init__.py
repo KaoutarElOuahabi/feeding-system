@@ -5,19 +5,28 @@ Importing this package registers every model on ``Base.metadata`` — Alembic an
 """
 
 from app.core.database import Base
-from app.models.master_data import Bom, DailyPlan, Material, PartNumber, ProductionLine
+from app.models.master_data import (
+    Bom,
+    DailyPlan,
+    Material,
+    PartNumber,
+    ProductionLine,
+    WeeklyAdjustment,
+)
 from app.models.requests import Request, RequestLine
 from app.models.stock import Stock, StockImportLog
-from app.models.users import User
+from app.models.users import User, UserLine
 
 __all__ = [
     "Base",
     "User",
+    "UserLine",
     "ProductionLine",
     "PartNumber",
     "Material",
     "Bom",
     "DailyPlan",
+    "WeeklyAdjustment",
     "Stock",
     "StockImportLog",
     "Request",
