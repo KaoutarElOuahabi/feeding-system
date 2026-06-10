@@ -8,6 +8,7 @@ import app.models  # noqa: F401
 from app.core.database import Base
 from app.models.master_data import DailyPlan, Material, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
+from app.models.stock import Stock
 from app.models.users import User
 from app.services import warehouse as warehouse_service
 from fastapi import HTTPException
@@ -77,22 +78,26 @@ def test_queue_returns_sent_lines_with_stock(client, seed_users, catalog):
 
 
 def test_queue_status_filter(client, seed_users, catalog):
-    """Queue defaults to SENT but respects ?status= for other lifecycle states."""
+    """Queue defaults to OPEN (SENT + IN_PROGRESS) and respects ?status= filters."""
     _create_request_as_tl(client, catalog, ["M1", "M2"])
     line = catalog["line_active_id"]
     logistics = _auth(client, "9001")
 
-    # Default (no status param) -> SENT lines.
+    # Default (no status param) -> OPEN: both lines, both still SENT.
     default_q = client.get(f"/warehouse/queue?line_id={line}", headers=logistics).json()
     assert {i["material_code"] for i in default_q} == {"M1", "M2"}
     assert all(i["status"] == "SENT" for i in default_q)
 
-    # Prepare M1 -> it becomes IN_PROGRESS.
-    client.post(
-        "/warehouse/scan",
-        json={"material_code": "M1", "storage_unit": "BIN-1"},
-        headers=logistics,
-    )
+    # Scan an HU box of M1 -> that line becomes IN_PROGRESS.
+    client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=logistics)
+
+    # Default OPEN still shows BOTH (M1 now preparing, M2 still sent) — the line
+    # stays on the board with its live progress.
+    open_q = client.get(f"/warehouse/queue?line_id={line}", headers=logistics).json()
+    assert {i["material_code"]: i["status"] for i in open_q} == {
+        "M1": "IN_PROGRESS",
+        "M2": "SENT",
+    }
 
     # ?status=SENT now returns only M2.
     sent = client.get(
@@ -100,23 +105,23 @@ def test_queue_status_filter(client, seed_users, catalog):
     ).json()
     assert {i["material_code"] for i in sent} == {"M2"}
 
-    # ?status=IN_PROGRESS returns the prepared M1 (what logistics already did).
+    # ?status=IN_PROGRESS returns the prepared M1.
     in_progress = client.get(
         f"/warehouse/queue?line_id={line}&status=IN_PROGRESS", headers=logistics
     ).json()
     assert {i["material_code"] for i in in_progress} == {"M1"}
     assert all(i["status"] == "IN_PROGRESS" for i in in_progress)
 
-    # ?status=CONFIRMED is empty (nothing received yet).
-    confirmed = client.get(
-        f"/warehouse/queue?line_id={line}&status=CONFIRMED", headers=logistics
+    # ?status=DONE is empty (nothing closed yet).
+    done = client.get(
+        f"/warehouse/queue?line_id={line}&status=DONE", headers=logistics
     ).json()
-    assert confirmed == []
+    assert done == []
 
 
 # --- /warehouse/scan --------------------------------------------------------
 def test_scan_requires_auth(client):
-    r = client.post("/warehouse/scan", json={"material_code": "M1", "storage_unit": "B1"})
+    r = client.post("/warehouse/scan", json={"hu": "HU-A01"})
     assert r.status_code == 401
 
 
@@ -124,50 +129,63 @@ def test_scan_forbidden_for_team_leader(client, seed_users, catalog):
     _create_request_as_tl(client, catalog, ["M1"])
     r = client.post(
         "/warehouse/scan",
-        json={"material_code": "M1", "storage_unit": "B1"},
+        json={"hu": "HU-A01"},
         headers=_auth(client, "5260"),
     )
     assert r.status_code == 403
 
 
 def test_scan_marks_line_in_progress(client, seed_users, catalog):
+    """Scanning an HU box feeds its material's line: qty_fed grows, status -> IN_PROGRESS."""
     _create_request_as_tl(client, catalog, ["M1"])
     r = client.post(
         "/warehouse/scan",
-        json={"material_code": "M1", "storage_unit": "BIN-1"},
+        json={"hu": "HU-A01", "qty": 4},
         headers=_auth(client, "9001"),
     )
-    assert r.status_code == 200
+    assert r.status_code == 200, r.text
     body = r.json()
     assert body["status"] == "IN_PROGRESS"
-    assert body["storage_unit"] == "BIN-1"
-    assert body["prepared_by"] is not None
-    assert body["prepared_at"] is not None
+    assert body["material_code"] == "M1"
+    assert body["hu"] == "HU-A01"
+    assert body["storage_bin"] == "A-01"
+    assert body["qty_scanned"] == 4.0
+    assert body["qty_fed"] == 4.0
 
-    # The line drops out of the SENT queue afterwards.
-    queue = client.get(
-        f"/warehouse/queue?line_id={catalog['line_active_id']}", headers=_auth(client, "9001")
-    ).json()
-    assert "M1" not in {item["material_code"] for item in queue}
+    # It leaves the SENT filter but stays on the default OPEN board (IN_PROGRESS).
+    line = catalog["line_active_id"]
+    sent = client.get(f"/warehouse/queue?line_id={line}&status=SENT", headers=_auth(client, "9001"))
+    assert "M1" not in {item["material_code"] for item in sent.json()}
+    open_q = client.get(f"/warehouse/queue?line_id={line}", headers=_auth(client, "9001")).json()
+    m1 = next(i for i in open_q if i["material_code"] == "M1")
+    assert m1["status"] == "IN_PROGRESS"
+    assert m1["qty_fed"] == 4.0
 
 
-def test_scan_already_prepared_returns_409(client, seed_users, catalog):
+def test_scan_rejects_overscan_then_emptied_hu(client, seed_users, catalog):
+    """Guards on a box: can't feed more than it holds, and an emptied HU can't be re-fed."""
     _create_request_as_tl(client, catalog, ["M1"])
     headers = _auth(client, "9001")
-    first = client.post(
-        "/warehouse/scan", json={"material_code": "M1", "storage_unit": "BIN-1"}, headers=headers
-    )
+
+    # HU-A01 holds 10 — asking for 11 is rejected.
+    over = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 11}, headers=headers)
+    assert over.status_code == 400
+
+    # Feed the whole box (qty omitted -> all 10), draining it.
+    first = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=headers)
     assert first.status_code == 200
-    second = client.post(
-        "/warehouse/scan", json={"material_code": "M1", "storage_unit": "BIN-2"}, headers=headers
-    )
-    assert second.status_code == 409
+    assert first.json()["qty_scanned"] == 10.0
+
+    # The box is now empty, so scanning it again is a 404 (no stock on that HU).
+    second = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=headers)
+    assert second.status_code == 404
 
 
-def test_scan_unknown_material_returns_404(client, seed_users, catalog):
+def test_scan_unknown_hu_returns_404(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"])
     r = client.post(
         "/warehouse/scan",
-        json={"material_code": "DOES-NOT-EXIST", "storage_unit": "B1"},
+        json={"hu": "NO-SUCH-HU"},
         headers=_auth(client, "9001"),
     )
     assert r.status_code == 404
@@ -175,7 +193,7 @@ def test_scan_unknown_material_returns_404(client, seed_users, catalog):
 
 # --- concurrency guard (real threads, file-backed SQLite) -------------------
 def test_concurrent_scans_only_one_succeeds(tmp_path):
-    """Two threads scan the same single SENT line at once; exactly one wins."""
+    """Two threads scan the same single-unit HU box at once; exactly one wins."""
     db_file = tmp_path / "race.db"
     engine = create_engine(
         f"sqlite:///{db_file}",
@@ -191,6 +209,8 @@ def test_concurrent_scans_only_one_succeeds(tmp_path):
         material = Material(material_code="RACE", description="race material")
         setup.add_all([user, line, material])
         setup.flush()
+        # A single box holding exactly one unit — only one scan can consume it.
+        setup.add(Stock(material_code="RACE", storage_bin="R-01", hu="RACE-HU", quantity=1))
         request = Request(production_line_id=line.id, requested_by=user.id)
         setup.add(request)
         setup.flush()
@@ -215,7 +235,7 @@ def test_concurrent_scans_only_one_succeeds(tmp_path):
         try:
             current = db.get(User, user_id)
             barrier.wait()  # release both threads together
-            warehouse_service.scan_material(db, current, "RACE", "BIN-1")
+            warehouse_service.scan_hu(db, current, "RACE-HU")
             outcomes.append(("ok", None))
         except HTTPException as exc:
             outcomes.append(("http", exc.status_code))

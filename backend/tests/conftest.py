@@ -104,7 +104,7 @@ def catalog() -> dict[str, int]:
 
     - one active line ("Line A") with one part number ("PN-1")
     - one inactive line ("Line Z") with no part numbers
-    - material M1 with two stock rows (10 + 5 -> 15), M2 with no stock
+    - material M1 with two HU stock boxes (HU-A01=10 + HU-A02=5 -> 15), M2 none
     - BOM: PN-1 -> M1 (qty 2), M2 (qty 3)
     """
     db = _TestingSession()
@@ -132,10 +132,18 @@ def catalog() -> dict[str, int]:
                 Bom(part_number_id=part.id, material_code="M2", qty_per_unit=3),
             ]
         )
+        # Per-HU boxes so the warehouse can scan by HU. Batches set up a small FIFO
+        # case (INV- feeds before the numeric batch).
         db.add_all(
             [
-                Stock(material_code="M1", storage_type="211", storage_bin="A-01", quantity=10),
-                Stock(material_code="M1", storage_type="211", storage_bin="A-02", quantity=5),
+                Stock(
+                    material_code="M1", storage_type="211", storage_bin="A-01",
+                    hu="HU-A01", batch="0000000010", quantity=10,
+                ),
+                Stock(
+                    material_code="M1", storage_type="211", storage_bin="A-02",
+                    hu="HU-A02", batch="INV-0001", quantity=5,
+                ),
             ]
         )
         db.commit()

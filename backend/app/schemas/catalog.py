@@ -46,6 +46,7 @@ class PartMaterialPlanRead(BaseModel):
     qty_planned_today: float  # today's plan for this PN+material
     qty_weekly_total: float  # sum of the PN+material's planned days Mon–Sat
     qty_weekly_used: float  # this week's non-cancelled requests for this PN+material
+    qty_weekly_fed: float  # this week's fed quantity (warehouse scans) for this PN+material
     qty_weekly_remaining: float  # 0 if frozen else max(total - used + adjustment, 0)
 
 

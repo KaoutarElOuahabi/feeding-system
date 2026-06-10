@@ -32,6 +32,9 @@ class Stock(Base):
     # Handling unit / box barcode (LT10 "Storage Unit"). One row per HU box where
     # present; rows without an HU are aggregated per bin (hu = ''). Scanned to feed.
     hu: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("''"))
+    # LT10 "Batch" — drives FIFO at the scan page: "INV-" batches feed first, then
+    # numeric batches smallest-first (smallest = oldest). Shown on every box for traceability.
+    batch: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("''"))
     quantity: Mapped[Decimal] = mapped_column(
         Numeric(14, 3), nullable=False, server_default=text("0")
     )

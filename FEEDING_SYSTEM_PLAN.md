@@ -1,5 +1,74 @@
 # Feeding System — Master Plan & Build Guide
 
+## The warehouse live screen — the heart of the app (NEW PRIMARY FOCUS)
+
+The single most important feature: a **live "Coming requests" screen** shown on a TV in
+the warehouse. It auto-updates (no Submit, no refresh) — new requests appear instantly.
+Purpose: make feeding on-time and visible, stop the chaos of everyone shouting "urgent",
+and PROVE via traceability that the warehouse works correctly (defends them from unfair
+blame by production).
+
+### Page 1 — Coming requests (the TV screen)
+- Live, auto-refreshing table. New requests appear at the top the moment they're sent.
+- **Countdown timer per row:** starts when the request is sent. Green (time left) →
+  orange (getting close) → red/negative (LATE). Fixed limit to start (e.g. 2h); refine
+  per line/material later.
+- Sorted so the most urgent (most overdue) is at the TOP — nothing falls off the bottom.
+- Columns: timer, material (code + desc), line / PN, qty, requested by + time, status.
+- **Status** = SENT (nobody started) vs PREPARING (warehouse scanning) — shows what's
+  untouched vs in progress. A SENT row going red = nobody picked it up = problem.
+- When a request is marked done (fed), it DISAPPEARS from this screen.
+- **Smart search:** type an RM code or name → filters live (Excel-style autocomplete).
+- Filters: line, status (not-fed / preparing / all).
+- Counter: "5 waiting · 2 late".
+- A full red screen = warehouse behind OR too many requests at once — the data shows which.
+- Do NOT show TL ack here (keep the screen clean); TL ack lives in History only.
+
+### Page 2 — Scan to feed (FIFO)
+- Click a request row → opens this. Scan the HU box → app reads material/qty/bin from
+  stock → fed-so-far updates → undo if wrong → Mark done.
+- **FIFO ordering:** boxes for the material are listed OLDEST FIRST by Batch number:
+  any batch starting with "INV-" comes first (always feed first), then numeric batches
+  smallest-first (smallest = oldest). The first box is marked "take this first". The batch
+  number shows on every box for traceability. Requires importing the `Batch` column.
+- Warehouse sees stock; team leader does not.
+
+### Page 3 — Traceability history
+- Every feeding by date: requested vs fed, who, when, feed time, on-time vs LATE.
+- Filters (date, line, result) + RM search. TL ack shown here.
+- This is the record that proves the warehouse worked correctly.
+
+All three pages are connected (same nav): Coming requests → Scan to feed → History.
+
+### Control / freeze list (admin + procurement)
+- A table of materials at 0 left / near 0 / over-consumed (used beyond weekly plan).
+- "Open" = team leader can still request but SEES it's over plan (the KPI, shown in a
+  non-accusatory way — proves uncontrolled "request without thinking", not warehouse fault).
+- "Freeze" = blocked from team leader entirely. Easy Freeze / Unfreeze buttons.
+- Only admin + procurement can freeze/unfreeze. (Soft control: if 0 left and NOT frozen,
+  the team leader can still request and warehouse can still feed — no hard block.)
+
+### Admin — team leaders & lines
+- Add a team leader, assign their lines (tags). "Edit lines" to change which lines someone
+  covers when they move. Flexible, anytime. Stored in `user_lines`.
+
+---
+
+## Data storage strategy
+
+- **SQL Server (production) / SQLite (dev)** holds everything: live data + all history by
+  date (plans, stock snapshots, requests, scans, who fed what when). This is the brain —
+  it powers every screen, the traceability, and the future dashboard. Keep every week
+  forever. (Dev is on SQLite; switching to SQL Server at deploy = one .env line.)
+- **Excel source files** kept by the team in weekly folders (Feeding_Data/Week_NN/ with
+  feeding_plan_WNN.xlsx + lt10_WNN.xlsx). One LT10 per week; if stock changes mid-week,
+  re-export from SAP and re-upload (replaces snapshot). The app can EXPORT data back to
+  Excel anytime (admin only) for reports.
+- **Stock movement is calculated, not entered:** Monday LT10 = starting stock → scans
+  reduce it during the week → app always knows starting / fed / remaining per material.
+  A "Stock history" page shows this per week (under plan = saved, over plan = flagged).
+  This is the proof of consumption control over time. Nothing extra to upload.
+
 ## What this app is for (the real purpose)
 
 This app controls and proves **raw material (RM) consumption** on the production
@@ -111,8 +180,15 @@ or people sign up and wait for admin approval.
 
 ### Stock import
 - LT10 is re-extracted from SAP at the start of each production week = starting stock.
-- Use the existing `ingest_lt10.py`. Material codes MUST be read as strings (leading
-  zeros). Each row = one HU box with material, qty, bin, storage type.
+  Re-upload a fresh LT10 anytime stock changes mid-week — it REPLACES the snapshot
+  (SAP is always the truth; the app stock = the latest LT10 uploaded).
+- Use the existing `ingest_lt10.py`. Material codes MUST be read as strings (leading zeros).
+- Stock import uses these 7 LT10 columns ONLY (ignore the rest):
+  Material, Storage Type, Storage Bin, Storage Unit, Available stock,
+  Base Unit of Measure, Batch.
+- Each row = one HU box. Add a `batch` column to the stock table for FIFO + traceability.
+- Do NOT add columns like "fed" or "remaining" to the file — the app CALCULATES those in
+  SQL (starting stock − fed = remaining). The planner only uploads the raw LT10.
 
 ---
 
@@ -148,22 +224,49 @@ or people sign up and wait for admin approval.
 5. Double-send guard: lock a PN once sent today; warn on retry (add or cancel).
 Commit after review.
 
-### STAGE B — HU-based scanning + qty_fed
-1. Add `scans` table (migration).
-2. Change warehouse scan: scan HU barcode → look up material/qty/bin from stock →
+### STAGE B — HU-based scanning + qty_fed + FIFO
+1. Add `scans` table (migration). Add `batch` (text) to the stock table; update
+   ingest_lt10.py to import the `Batch` column from LT10.
+2. Change warehouse scan: scan HU barcode → look up material/qty/bin/batch from stock →
    create a scan row → increment request_line.qty_fed → reduce stock for that HU.
-3. One request line, many scans. Keep an Add button for flexibility. "Mark done" closes
+3. **FIFO by Batch number** — when showing a request's boxes, sort each material's boxes:
+   FIRST any batch starting with "INV-" (always feed these first), THEN normal numeric
+   batches sorted ASCENDING (smallest number = oldest = next). Mark the first box "take
+   this first"; show the batch number on every box for traceability.
+4. One request line, many scans. Keep an Add button for flexibility. "Mark done" closes
    the line; do not auto-close after one scan.
-4. Make team-leader receipt confirmation optional (scan = proof).
+5. Make team-leader receipt confirmation optional (scan = proof).
+6. **Undo / remove a scan:** the warehouse can remove a scan made by mistake (wrong box,
+   double scan). Removing a scan restores that HU's stock and decrements qty_fed.
+7. **Never hard-delete:** removed scans, cancelled requests, and overrides stay in the
+   database as history (use a status/voided flag, not DELETE).
 Commit after review.
 
-### STAGE C — Procurement loop
+### STAGE B2 — The live "Coming requests" TV screen
+1. Live auto-updating table of not-yet-done requests (poll every few seconds or use the
+   existing auto-refresh; no Submit button). New requests appear at top.
+2. Countdown timer per row from sent-time, fixed limit (2h) to start: green/orange/red,
+   sorted most-overdue first. Status SENT vs PREPARING. Counter "N waiting · N late".
+3. Smart RM search (type to filter live) + line/status filters. No TL ack column here.
+4. Click a row → opens the Scan to feed page (Stage B) for that request.
+5. When marked done, the row disappears.
+Commit after review.
+
+### STAGE B3 — Traceability history page
+1. Full history by date: requested vs fed, who, when, feed time, on-time vs late, TL ack.
+2. Filters (date, line, result) + RM search. Read from the recorded requests/scans.
+Commit after review.
+
+### STAGE C — Procurement loop + control/freeze list
 1. Add `procurement_requests` table (migration) + role `procurement`.
 2. Team leader: when weekly remaining = 0, "Request more from procurement" (qty + comment).
 3. All procurement users see pending requests; first to accept claims it (record
    accepted_by); approve (set qty_approved → added to weekly remaining) or reject (reason);
    optional comment back to requester.
 4. Team leader sees the approved qty reflected in weekly remaining automatically.
+5. **Control / freeze list page** (admin + procurement): table of materials at 0/near/over
+   the weekly plan, with Freeze / Unfreeze buttons (uses the manual_adjustment + frozen
+   field from Stage A). Open = requestable but flagged over-plan; Frozen = blocked from TL.
 Commit after review.
 
 ### STAGE D — Accounts, roles, admin
@@ -200,6 +303,17 @@ Plan adherence, over-consumption alerts, shared-RM risk, shortage origin, saving
 Data is being captured now so it's ready when we build this.
 
 ---
+
+## Future considerations (note now, build at the right stage — do NOT widen current stages)
+
+- **Returns / reversal** (after Stage B): material fed but not used, sent back to the
+  warehouse. The `scans` table should allow a return entry (negative) so stock recovers.
+- **Carry-over across the Monday reset** (Stage E/F): a request sent Saturday but not yet
+  fed must NOT vanish when the new week's plan is imported. Open requests survive the reset.
+- **FIFO / expiry** (later): RMs like plastics, adhesives, foams expire. If LT10 has
+  batch/date, feed oldest first and warn on expired stock. Keep batch/date data if present.
+- **Notifications** (later): warehouse alerted when a request arrives; team leader alerted
+  when procurement approves. For now everyone checks the screen.
 
 ## Working rhythm
 Build ONE stage → user tests in browser → commit with a clear message → next stage.

@@ -42,15 +42,19 @@ import type {
   ScanRecord,
   ScanRequest,
   ScanResult,
+  StockBox,
   UndoResult,
   WarehouseQueueItem,
 } from '../api/types';
 
 const REFRESH_INTERVAL_MS = 10_000;
 
-type StatusFilter = RequestLineStatus;
+// "OPEN" = SENT + IN_PROGRESS (backend filter): a line stays on the board, with
+// its qty_fed updating live, while it's being prepared.
+type StatusFilter = 'OPEN' | RequestLineStatus;
 
 const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
+  { value: 'OPEN', label: 'Open (preparing)' },
   { value: 'SENT', label: 'Sent' },
   { value: 'IN_PROGRESS', label: 'In Progress' },
   { value: 'DONE', label: 'Done' },
@@ -80,9 +84,9 @@ export function WarehousePrep() {
 
   // Filter row (editable) vs. the committed values the query actually uses.
   const [lineId, setLineId] = useState<number | ''>('');
-  const [status, setStatus] = useState<StatusFilter>('SENT');
+  const [status, setStatus] = useState<StatusFilter>('OPEN');
   const [committedLineId, setCommittedLineId] = useState<number | ''>('');
-  const [committedStatus, setCommittedStatus] = useState<StatusFilter>('SENT');
+  const [committedStatus, setCommittedStatus] = useState<StatusFilter>('OPEN');
   const [submitted, setSubmitted] = useState(false);
 
   // Scan fields: scan an HU box; quantity is optional (defaults to the whole box).
@@ -121,6 +125,7 @@ export function WarehousePrep() {
   function refreshQueue() {
     queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
     queryClient.invalidateQueries({ queryKey: ['line-scans'] });
+    queryClient.invalidateQueries({ queryKey: ['line-boxes'] });
   }
 
   const scanMutation = useMutation({
@@ -214,6 +219,13 @@ export function WarehousePrep() {
     if (event.key !== 'Enter') return;
     event.preventDefault();
     submitScan();
+  }
+
+  // Click a FIFO box to drop its HU into the scan field, ready to feed.
+  function pickBox(boxHu: string) {
+    if (boxHu === '') return;
+    setHu(boxHu);
+    setTimeout(() => huRef.current?.focus(), 0);
   }
 
   function toggleExpanded(requestLineId: number) {
@@ -373,10 +385,12 @@ export function WarehousePrep() {
                 <TableRow>
                   <TableCell sx={{ width: 48 }} />
                   <TableCell>Material</TableCell>
+                  <TableCell>Line / PN</TableCell>
                   <TableCell align="right">Requested</TableCell>
                   <TableCell>Fed</TableCell>
                   <TableCell align="right">Stock</TableCell>
                   <TableCell>Status</TableCell>
+                  <TableCell>Requested By</TableCell>
                   <TableCell>Requested At</TableCell>
                   <TableCell align="right">Actions</TableCell>
                 </TableRow>
@@ -412,6 +426,12 @@ export function WarehousePrep() {
                             </Typography>
                           )}
                         </TableCell>
+                        <TableCell>
+                          <Typography variant="body2">{item.production_line}</Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            {item.part_number ?? '—'}
+                          </Typography>
+                        </TableCell>
                         <TableCell align="right">{item.qty_requested}</TableCell>
                         <TableCell sx={{ minWidth: 140 }}>
                           <Typography variant="body2">
@@ -427,6 +447,12 @@ export function WarehousePrep() {
                         <TableCell align="right">{item.qty_in_stock}</TableCell>
                         <TableCell>
                           <Chip size="small" label={chip.label} color={chip.color} />
+                        </TableCell>
+                        <TableCell>
+                          <Typography variant="body2">{item.requested_by_name}</Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            ID {item.requested_by_personnel_id}
+                          </Typography>
                         </TableCell>
                         <TableCell>{formatTimestamp(item.requested_at)}</TableCell>
                         <TableCell align="right">
@@ -448,8 +474,13 @@ export function WarehousePrep() {
                         </TableCell>
                       </TableRow>
                       <TableRow>
-                        <TableCell sx={{ py: 0, border: 0 }} colSpan={8}>
+                        <TableCell sx={{ py: 0, border: 0 }} colSpan={10}>
                           <Collapse in={isOpen} timeout="auto" unmountOnExit>
+                            <BoxesToFeed
+                              requestLineId={item.request_line_id}
+                              canPick={canEdit}
+                              onPick={pickBox}
+                            />
                             <ScansSubTable
                               requestLineId={item.request_line_id}
                               canUndo={canEdit}
@@ -483,6 +514,94 @@ export function WarehousePrep() {
         ) : undefined}
       </Snackbar>
     </Stack>
+  );
+}
+
+interface BoxesToFeedProps {
+  requestLineId: number;
+  canPick: boolean;
+  onPick: (hu: string) => void;
+}
+
+// FIFO pick list: the material's available boxes, oldest batch first. The first box
+// is flagged "Take this first"; the batch shows on every row for traceability.
+function BoxesToFeed({ requestLineId, canPick, onPick }: BoxesToFeedProps) {
+  const boxesQuery = useQuery({
+    queryKey: ['line-boxes', requestLineId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<StockBox[]>(
+        `/warehouse/request-lines/${requestLineId}/boxes`,
+      );
+      return data;
+    },
+  });
+
+  const boxes = boxesQuery.data ?? [];
+
+  return (
+    <Box sx={{ m: 2 }}>
+      <Typography variant="subtitle2" gutterBottom>
+        Boxes to feed — FIFO (oldest batch first)
+      </Typography>
+      {boxesQuery.isLoading ? (
+        <CircularProgress size={20} />
+      ) : boxesQuery.isError ? (
+        <Alert severity="error">
+          {apiErrorMessage(boxesQuery.error, 'Failed to load boxes.')}
+        </Alert>
+      ) : boxes.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">
+          No stock available for this material.
+        </Typography>
+      ) : (
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>Batch</TableCell>
+              <TableCell>HU</TableCell>
+              <TableCell>Bin</TableCell>
+              <TableCell align="right">Qty</TableCell>
+              <TableCell />
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {boxes.map((box) => (
+              <TableRow
+                key={`${box.hu}-${box.batch ?? ''}-${box.storage_bin ?? ''}`}
+                hover
+                selected={box.take_first}
+              >
+                <TableCell>
+                  <Stack direction="row" spacing={1} alignItems="center">
+                    <Typography variant="body2" fontWeight={box.take_first ? 700 : 400}>
+                      {box.batch ?? '—'}
+                    </Typography>
+                    {box.take_first && (
+                      <Chip size="small" color="primary" label="Take this first" />
+                    )}
+                  </Stack>
+                </TableCell>
+                <TableCell>{box.hu === '' ? '(no HU)' : box.hu}</TableCell>
+                <TableCell>{box.storage_bin ?? '—'}</TableCell>
+                <TableCell align="right">{box.quantity}</TableCell>
+                <TableCell align="right">
+                  {canPick && box.hu !== '' && (
+                    <Button
+                      size="small"
+                      variant={box.take_first ? 'contained' : 'text'}
+                      startIcon={<QrCodeScannerIcon />}
+                      onClick={() => onPick(box.hu)}
+                    >
+                      Scan
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Box>
   );
 }
 

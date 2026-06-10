@@ -189,8 +189,9 @@ def test_create_request_pn_blocks_when_weekly_zero(client, seed_users, catalog):
     assert "Weekly quantity reached" in r.json()["detail"]
 
 
-def test_create_request_pn_double_send_guard(client, seed_users, catalog):
-    """Second send for the same PN the same day is blocked (409)."""
+def test_create_request_pn_resend_creates_separate_request(client, seed_users, catalog):
+    """Re-sending the same PN the same day is allowed and creates a NEW, separate
+    request (not added to the first). The soft warning lives on the client."""
     _ensure_pn_plan(catalog)
     body = {
         "production_line_id": catalog["line_active_id"],
@@ -201,8 +202,9 @@ def test_create_request_pn_double_send_guard(client, seed_users, catalog):
     assert first.status_code == 201, first.text
 
     second = client.post("/requests", json=body, headers=_auth(client))
-    assert second.status_code == 409
-    assert "Already sent today" in second.json()["detail"]
+    assert second.status_code == 201, second.text
+    # Two distinct requests, both heading to the warehouse queue.
+    assert second.json()["id"] != first.json()["id"]
 
 
 def test_create_request_pn_resend_allowed_after_cancel(client, seed_users, catalog):
@@ -249,8 +251,8 @@ def test_list_mine_status_filter(client, seed_users, catalog):
     _create_request(client, catalog)  # one SENT line
     sent = client.get("/requests/mine?status=SENT", headers=_auth(client)).json()
     assert len(sent) == 1
-    confirmed = client.get("/requests/mine?status=CONFIRMED", headers=_auth(client)).json()
-    assert confirmed == []
+    done = client.get("/requests/mine?status=DONE", headers=_auth(client)).json()
+    assert done == []
 
 
 # --- PATCH cancel -----------------------------------------------------------
@@ -268,26 +270,32 @@ def test_cancel_rejected_when_not_sent(client, seed_users, catalog):
     assert r.status_code == 409
 
 
-def test_cannot_cancel_after_received(client, seed_users, catalog):
-    line_id = _first_line_id(client, catalog)
-    client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))  # -> CONFIRMED
+def test_cannot_cancel_once_feeding_started(client, seed_users, catalog):
+    """A line can be cancelled only while SENT; once the warehouse scans a box into
+    it (IN_PROGRESS), cancelling is rejected."""
+    line_id = _first_line_id(client, catalog)  # M1 line, SENT
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=_auth(client, "9001"))
+    assert scan.status_code == 200, scan.text
     r = client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))
     assert r.status_code == 409
 
 
 # --- PATCH receive ----------------------------------------------------------
-def test_receive_sets_confirmed_and_timestamp(client, seed_users, catalog):
+def test_receive_stamps_received_at_without_changing_status(client, seed_users, catalog):
+    """Receipt is an optional team-leader ack: it stamps received_at but leaves the
+    warehouse-owned lifecycle (status) untouched."""
     line_id = _first_line_id(client, catalog)
     r = client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
     assert r.status_code == 200
     body = r.json()
-    assert body["status"] == "CONFIRMED"
+    assert body["status"] == "SENT"
     assert body["received_at"] is not None
 
 
-def test_receive_rejected_when_already_confirmed(client, seed_users, catalog):
+def test_receive_rejected_when_cancelled(client, seed_users, catalog):
+    """A cancelled line cannot be acknowledged."""
     line_id = _first_line_id(client, catalog)
-    client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
+    client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))  # -> CANCELLED
     r = client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
     assert r.status_code == 409
 

@@ -61,6 +61,7 @@ def list_part_number_materials(
             qty_planned_today=p.qty_planned_today,
             qty_weekly_total=p.qty_weekly_total,
             qty_weekly_used=p.qty_weekly_used,
+            qty_weekly_fed=p.qty_weekly_fed,
             qty_weekly_remaining=p.qty_weekly_remaining,
         )
         for p in planning.part_material_plan(db, part_number_id)

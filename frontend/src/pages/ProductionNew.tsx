@@ -16,6 +16,11 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
   Divider,
   FormControl,
   IconButton,
@@ -67,6 +72,18 @@ function defaultQuantity(material: PartMaterialPlan): string {
   if (material.qty_planned_today > 0) return String(material.qty_planned_today);
   if (material.qty_weekly_remaining > 0) return String(material.qty_weekly_remaining);
   return '';
+}
+
+/** True if an ISO timestamp (naive UTC from the backend) falls on today. */
+function isToday(iso: string): boolean {
+  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
+  const d = new Date(normalized);
+  const now = new Date();
+  return (
+    d.getFullYear() === now.getFullYear() &&
+    d.getMonth() === now.getMonth() &&
+    d.getDate() === now.getDate()
+  );
 }
 
 function quantityError(value: string): string | null {
@@ -130,8 +147,13 @@ function AvailableMaterialCard({
           {material.description ?? '—'}
         </Typography>
         <Typography variant="caption" color="text.secondary" display="block">
-          Planned today: {material.qty_planned_today} {uom} · Week remaining:{' '}
-          {material.qty_weekly_remaining} {uom}
+          Planned today: {material.qty_planned_today} {uom}
+        </Typography>
+        {/* Weekly status — stays visible after sending so the team leader always
+            knows where the week stands for each material. */}
+        <Typography variant="caption" color="text.secondary" display="block">
+          Requested this week: {material.qty_weekly_used} {uom} · Fed:{' '}
+          {material.qty_weekly_fed} {uom} · Remaining: {material.qty_weekly_remaining} {uom}
         </Typography>
       </Box>
       {limitReached ? (
@@ -163,6 +185,8 @@ export function ProductionNew() {
   const [selected, setSelected] = useState<SelectedMaterial[]>([]);
   const [activeMaterial, setActiveMaterial] = useState<PartMaterialPlan | null>(null);
   const [toast, setToast] = useState<{ msg: string; severity: ToastSeverity } | null>(null);
+  // Soft double-send confirm: re-requesting the same PN today is allowed.
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -197,6 +221,16 @@ export function ProductionNew() {
     },
   });
 
+  // The team leader's own requests — used only to warn (softly) when re-sending the
+  // same part number on the same day. Re-sending is allowed (new separate request).
+  const myRequestsQuery = useQuery({
+    queryKey: ['my-requests'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ProductionRequest[]>('/requests/mine');
+      return data;
+    },
+  });
+
   // ---- Mutation ----
   const createMutation = useMutation({
     mutationFn: async (payload: RequestCreate) => {
@@ -210,7 +244,7 @@ export function ProductionNew() {
       queryClient.invalidateQueries({ queryKey: ['pn-materials', partId] });
     },
     onError: (error) => {
-      // The double-send guard returns 409 — show it as a warning, not an error.
+      // A 409 (e.g. a state conflict) is shown as a soft warning, not a hard error.
       const isConflict = axios.isAxiosError(error) && error.response?.status === 409;
       setToast({
         msg: apiErrorMessage(error, 'Failed to send request.'),
@@ -220,6 +254,17 @@ export function ProductionNew() {
   });
 
   const selectedCodes = useMemo(() => new Set(selected.map((s) => s.material_code)), [selected]);
+
+  // Has this part number already been requested (non-cancelled) today?
+  const alreadyRequestedToday = useMemo(() => {
+    if (partId === '') return false;
+    return (myRequestsQuery.data ?? []).some(
+      (r) =>
+        r.part_number_id === partId &&
+        isToday(r.created_at) &&
+        r.lines.some((l) => l.status !== 'CANCELLED'),
+    );
+  }, [myRequestsQuery.data, partId]);
 
   // ---- Handlers ----
   function resetForm() {
@@ -302,8 +347,9 @@ export function ProductionNew() {
     !hasInvalidQuantity &&
     !createMutation.isPending;
 
-  function handleSend() {
+  function doSend() {
     if (lineId === '' || partId === '') return;
+    setConfirmOpen(false);
     createMutation.mutate({
       production_line_id: lineId,
       part_number_id: partId,
@@ -312,6 +358,16 @@ export function ProductionNew() {
         quantity: Number(s.quantity),
       })),
     });
+  }
+
+  function handleSend() {
+    if (lineId === '' || partId === '') return;
+    // Re-requesting the same PN today is allowed — just confirm first.
+    if (alreadyRequestedToday) {
+      setConfirmOpen(true);
+      return;
+    }
+    doSend();
   }
 
   return (
@@ -570,6 +626,24 @@ export function ProductionNew() {
           </Paper>
         ) : null}
       </DragOverlay>
+
+      {/* Soft double-send confirm — re-requesting creates a NEW separate request. */}
+      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)}>
+        <DialogTitle>Already requested today</DialogTitle>
+        <DialogContent>
+          <DialogContentText>
+            You already requested this part number today. Sending again creates a new,
+            separate request that goes to the warehouse queue on its own — it is not added
+            to the earlier one. Send anyway?
+          </DialogContentText>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setConfirmOpen(false)}>Cancel</Button>
+          <Button variant="contained" startIcon={<SendIcon />} onClick={doSend}>
+            Send anyway
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       <Snackbar
         open={toast !== null}

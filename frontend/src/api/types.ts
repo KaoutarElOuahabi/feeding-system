@@ -57,7 +57,8 @@ export interface PartMaterialPlan {
   uom: string | null;
   qty_planned_today: number;
   qty_weekly_total: number;
-  qty_weekly_used: number;
+  qty_weekly_used: number; // requested this week (non-cancelled)
+  qty_weekly_fed: number; // fed this week (warehouse scans)
   qty_weekly_remaining: number;
 }
 
@@ -114,6 +115,8 @@ export interface WarehouseQueueItem {
   qty_fed: number; // fed so far (sum of non-voided scans)
   qty_in_stock: number;
   requested_at: string;
+  requested_by_name: string; // who raised the request (traceability)
+  requested_by_personnel_id: string;
   status: RequestLineStatus;
 }
 
@@ -134,6 +137,16 @@ export interface ScanResult {
   qty_fed: number; // line total fed so far
   qty_requested: number;
   status: RequestLineStatus;
+}
+
+// One available HU box for a material, in FIFO pick order (oldest batch first).
+export interface StockBox {
+  hu: string;
+  batch: string | null;
+  storage_bin: string | null;
+  storage_type: string | null;
+  quantity: number;
+  take_first: boolean; // the box to take first per FIFO
 }
 
 export interface ScanRecord {

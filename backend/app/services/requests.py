@@ -3,7 +3,7 @@
 Kept database-agnostic: ORM models and SQLAlchemy Core only, no raw SQL.
 """
 
-from datetime import UTC, date, datetime, time, timedelta
+from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from fastapi import HTTPException, status
@@ -21,35 +21,6 @@ from app.services import planning
 def _utcnow_naive() -> datetime:
     # Store naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
-
-
-def _guard_double_send(db: Session, line_id: int, part_number_id: int) -> None:
-    """One open request per part number per day.
-
-    Once a PN has been sent today (any non-cancelled line), block a second send so
-    the team leader adds to the existing request or cancels it first.
-    """
-    today = datetime.now(UTC).date()
-    day_start = datetime.combine(today, time.min)
-    day_end = day_start + timedelta(days=1)
-    existing = db.scalar(
-        select(Request.id)
-        .join(RequestLine, RequestLine.request_id == Request.id)
-        .where(
-            Request.production_line_id == line_id,
-            Request.part_number_id == part_number_id,
-            Request.created_at >= day_start,
-            Request.created_at < day_end,
-            RequestLine.status != RequestLineStatus.CANCELLED,
-        )
-        .limit(1)
-    )
-    if existing is not None:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            "Already sent today for this part number — "
-            "add to the existing request or cancel it first.",
-        )
 
 
 def _weekly_remaining_by_material(
@@ -118,8 +89,9 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
                 "Part number does not belong to the given production line",
             )
 
-        # Block a second send for the same PN today (add-to-existing or cancel).
-        _guard_double_send(db, payload.production_line_id, part.id)
+        # Re-requesting the same PN/material the same day is allowed: each send is a
+        # new, separate request that goes to the warehouse queue on its own. The
+        # team leader gets a soft "already requested today" confirm on the client.
 
         # Materials must belong to this part number's BOM.
         valid_codes = set(

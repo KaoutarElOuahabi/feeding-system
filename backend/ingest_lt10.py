@@ -25,16 +25,8 @@ from dotenv import load_dotenv
 LT10_FILE  = r"C:\SAP_Exports\LT10.xlsx"   # change to your file path
 LT10_SHEET = 0                               # first sheet
 
-# Column positions (0-based index) — safer than names due to duplicate "Storage Type"
-COL_IDX = {
-    "storage_bin":    1,   # Storage Bin
-    "storage_type":   2,   # Storage Type (first occurrence)
-    "material_code":  3,   # Material
-    "quantity":       5,   # Available stock
-    "uom":            6,   # Base Unit of Measure
-    "hu":             7,   # Storage Unit (HU / box barcode)
-    "batch":          8,   # Batch
-}
+# The 7 LT10 columns we read (by header name): Material, Storage Type, Storage Bin,
+# Storage Unit (HU), Available stock, Base Unit of Measure, Batch.
 
 # Storage types to EXCLUDE (blocked, audit, quarantine, transit)
 # 981 = Audit, 995/999 = blocked. Comment out any you want to include.
@@ -59,15 +51,14 @@ def read_lt10(filepath):
     # read as strings: both are barcodes/identifiers — a numeric HU read as a
     # float would gain a ".0" suffix and never match the physical scan.
     df = pd.read_excel(filepath, sheet_name=LT10_SHEET, header=0,
-                   dtype={"Material": str, "Storage Unit": str})
+                   dtype={"Material": str, "Storage Unit": str, "Batch": str})
 
-    # Extract only the columns we need by position
+    # Extract only the 7 LT10 columns we use (ignore the rest).
     df = df[["Storage Bin", "Storage Type", "Material",
          "Available stock", "Base Unit of Measure",
-         "Storage Unit"]].copy()
+         "Storage Unit", "Batch"]].copy()
     df.columns = ["storage_bin", "storage_type", "material_code",
-                "quantity", "uom", "hu"]
-    df["batch"] = ""
+                "quantity", "uom", "hu", "batch"]
 
     # Clean
     df["material_code"] = df["material_code"].astype(str).str.strip()
@@ -121,25 +112,26 @@ def upsert_stock(engine, df):
         # Zero out all existing stock (will be replaced by this import)
         conn.execute(text("UPDATE stock SET quantity=0, last_updated=:ts"), {"ts": now})
 
-        # One row per HU box — key is (storage_type, storage_bin, material_code, hu).
-        # The warehouse scans an HU barcode to feed, so stock must be tracked per box.
-        # Identical lines (same box split across rows) are summed; boxes with no HU
-        # in the export collapse into a single hu='' bucket per bin.
+        # One row per HU box — key is (storage_type, storage_bin, material_code, hu,
+        # batch). The warehouse scans an HU barcode to feed, so stock is tracked per
+        # box; batch is kept in the key so two batches in one bin stay distinct for
+        # FIFO. Identical lines are summed; boxes with no HU collapse into the hu=''
+        # bucket per bin+batch.
         agg = (df.groupby(
-                    ["storage_type", "storage_bin", "material_code", "hu"],
+                    ["storage_type", "storage_bin", "material_code", "hu", "batch"],
                     as_index=False, dropna=False)
                  ["quantity"].sum())
 
         inserted = 0
         for _, row in agg.iterrows():
             conn.execute(text("""
-                INSERT INTO stock (material_code, storage_type, storage_bin, hu, quantity, last_updated)
-                VALUES (:m, :t, :b, :hu, :q, :ts)
-                ON CONFLICT (storage_type, storage_bin, material_code, hu)
+                INSERT INTO stock (material_code, storage_type, storage_bin, hu, batch, quantity, last_updated)
+                VALUES (:m, :t, :b, :hu, :batch, :q, :ts)
+                ON CONFLICT (storage_type, storage_bin, material_code, hu, batch)
                 DO UPDATE SET quantity=EXCLUDED.quantity, last_updated=EXCLUDED.last_updated
             """), {
                 "m": row["material_code"], "t": row["storage_type"],
-                "b": row["storage_bin"],   "hu": row["hu"],
+                "b": row["storage_bin"],   "hu": row["hu"], "batch": row["batch"],
                 "q": float(row["quantity"]), "ts": now
             })
             inserted += 1

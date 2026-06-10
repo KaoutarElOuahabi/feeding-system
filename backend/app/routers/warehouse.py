@@ -5,13 +5,13 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import require_role
-from app.models.requests import RequestLineStatus
 from app.models.users import User
 from app.schemas.requests import RequestLineRead
 from app.schemas.warehouse import (
     ScanRecord,
     ScanRequest,
     ScanResult,
+    StockBox,
     UndoResult,
     WarehouseQueueItem,
 )
@@ -25,7 +25,7 @@ router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 @router.get("/queue", response_model=list[WarehouseQueueItem])
 def get_queue(
     line_id: int | None = None,
-    status: RequestLineStatus = RequestLineStatus.SENT,
+    status: str = "OPEN",  # one of the line statuses, or "OPEN" = SENT + IN_PROGRESS
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> list[WarehouseQueueItem]:
@@ -53,6 +53,18 @@ def list_scans(
     db: Session = Depends(get_db),
 ) -> list[ScanRecord]:
     return warehouse_service.list_scans(db, request_line_id)
+
+
+@router.get(
+    "/request-lines/{request_line_id}/boxes", response_model=list[StockBox]
+)
+def list_boxes(
+    request_line_id: int,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> list[StockBox]:
+    """Available HU boxes for this line's material, FIFO-ordered (oldest batch first)."""
+    return warehouse_service.list_boxes(db, request_line_id)
 
 
 @router.patch(

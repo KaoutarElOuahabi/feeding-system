@@ -19,7 +19,13 @@ from app.models.master_data import Material, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.stock import Stock
 from app.models.users import User
-from app.schemas.warehouse import ScanRecord, ScanResult, UndoResult, WarehouseQueueItem
+from app.schemas.warehouse import (
+    ScanRecord,
+    ScanResult,
+    StockBox,
+    UndoResult,
+    WarehouseQueueItem,
+)
 
 # Statuses a scan may still feed into.
 _OPEN_STATUSES = (RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS)
@@ -30,16 +36,50 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def _fifo_key(batch: str | None) -> tuple[int, int, str]:
+    """FIFO sort key for a box's batch: oldest first.
+
+    "INV-" batches always feed first; then numeric batches smallest-first (smallest
+    number = oldest); blank/non-numeric batches last. The trailing 3 components keep
+    the order stable and human-sensible within each group.
+    """
+    b = (batch or "").strip()
+    if b.upper().startswith("INV-"):
+        tail = b[4:]
+        return (0, int(tail) if tail.isdigit() else 0, b)
+    if b.isdigit():
+        return (1, int(b), b)
+    return (2, 0, b)
+
+
+# The queue filter accepts the four line statuses plus "OPEN" = SENT + IN_PROGRESS,
+# so a line stays on the board (with its live qty_fed) while it's being prepared.
+_OPEN_FILTER = "OPEN"
+
+
+def _statuses_for_filter(status: str) -> list[RequestLineStatus]:
+    if status == _OPEN_FILTER:
+        return [RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS]
+    try:
+        return [RequestLineStatus(status)]
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=422, detail=f"Unknown status filter '{status}'"
+        ) from exc
+
+
 def get_queue(
     db: Session,
     line_id: int | None = None,
-    status: RequestLineStatus = RequestLineStatus.SENT,
+    status: str = _OPEN_FILTER,
 ) -> list[WarehouseQueueItem]:
     """Request lines with feeding progress and current stock, filtered by status.
 
-    Defaults to SENT (the open preparation queue); pass IN_PROGRESS to see what's
-    being fed, or DONE for history.
+    Defaults to OPEN (SENT + IN_PROGRESS) so a line stays visible — and its
+    qty_fed updates live — while the warehouse scans boxes into it. Pass a single
+    status (e.g. DONE) for history.
     """
+    statuses = _statuses_for_filter(status)
     stock_summary = (
         select(
             Stock.material_code.label("material_code"),
@@ -62,14 +102,17 @@ def get_queue(
             RequestLine.qty_fed.label("qty_fed"),
             stock_summary.c.qty_in_stock.label("qty_in_stock"),
             Request.created_at.label("requested_at"),
+            User.full_name.label("requested_by_name"),
+            User.personnel_id.label("requested_by_personnel_id"),
             RequestLine.status.label("status"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .join(ProductionLine, ProductionLine.id == Request.production_line_id)
+        .join(User, User.id == Request.requested_by)
         .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
         .join(Material, Material.material_code == RequestLine.material_code)
         .outerjoin(stock_summary, stock_summary.c.material_code == RequestLine.material_code)
-        .where(RequestLine.status == status)
+        .where(RequestLine.status.in_(statuses))
         .order_by(Request.created_at, RequestLine.id)
     )
     if line_id is not None:
@@ -89,6 +132,8 @@ def get_queue(
             qty_fed=float(row.qty_fed),
             qty_in_stock=float(row.qty_in_stock) if row.qty_in_stock is not None else 0.0,
             requested_at=row.requested_at,
+            requested_by_name=row.requested_by_name,
+            requested_by_personnel_id=row.requested_by_personnel_id,
             status=row.status,
         )
         for row in rows
@@ -248,6 +293,32 @@ def list_scans(db: Session, request_line_id: int) -> list[ScanRecord]:
             scanned_at=s.scanned_at,
         )
         for s in scans
+    ]
+
+
+def list_boxes(db: Session, request_line_id: int) -> list[StockBox]:
+    """Available HU boxes for a request line's material, in FIFO pick order.
+
+    Sorted by batch: "INV-" first, then numeric smallest-first (oldest). The first
+    box is flagged ``take_first`` ("take this first"); the batch shows on every box.
+    """
+    line = db.get(RequestLine, request_line_id)
+    if line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
+    boxes = db.scalars(
+        select(Stock).where(Stock.material_code == line.material_code, Stock.quantity > 0)
+    ).all()
+    boxes = sorted(boxes, key=lambda s: _fifo_key(s.batch))
+    return [
+        StockBox(
+            hu=b.hu,
+            batch=b.batch or None,
+            storage_bin=b.storage_bin,
+            storage_type=b.storage_type,
+            quantity=float(b.quantity),
+            take_first=(i == 0),
+        )
+        for i, b in enumerate(boxes)
     ]
 
 

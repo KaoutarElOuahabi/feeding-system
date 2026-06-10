@@ -21,6 +21,9 @@ class WarehouseQueueItem(BaseModel):
     qty_fed: float
     qty_in_stock: float
     requested_at: datetime
+    # Who raised the request — for traceability and warehouse coordination.
+    requested_by_name: str
+    requested_by_personnel_id: str
     status: RequestLineStatus
 
 
@@ -46,6 +49,21 @@ class ScanResult(BaseModel):
     qty_fed: float  # line total fed so far
     qty_requested: float
     status: RequestLineStatus
+
+
+class StockBox(BaseModel):
+    """One available HU box for a material, in FIFO pick order.
+
+    FIFO: "INV-" batches first, then numeric batches smallest-first (oldest). The
+    first box carries ``take_first``; the batch shows on every box for traceability.
+    """
+
+    hu: str
+    batch: str | None
+    storage_bin: str | None
+    storage_type: str | None
+    quantity: float
+    take_first: bool
 
 
 class ScanRecord(BaseModel):

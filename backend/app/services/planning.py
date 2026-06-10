@@ -26,7 +26,8 @@ class PartMaterialPlan:
     uom: str | None
     qty_planned_today: float
     qty_weekly_total: float
-    qty_weekly_used: float
+    qty_weekly_used: float  # requested this week (non-cancelled)
+    qty_weekly_fed: float  # fed this week (warehouse scans, non-cancelled)
     qty_weekly_remaining: float
 
 
@@ -67,6 +68,18 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
     weekly_used = _sum_by_material(
         db,
         select(RequestLine.material_code, func.sum(RequestLine.quantity))
+        .join(Request, Request.id == RequestLine.request_id)
+        .where(
+            Request.part_number_id == part_number_id,
+            Request.created_at >= req_start,
+            Request.created_at < req_end,
+            RequestLine.status != RequestLineStatus.CANCELLED,
+        )
+        .group_by(RequestLine.material_code),
+    )
+    weekly_fed = _sum_by_material(
+        db,
+        select(RequestLine.material_code, func.sum(RequestLine.qty_fed))
         .join(Request, Request.id == RequestLine.request_id)
         .where(
             Request.part_number_id == part_number_id,
@@ -117,6 +130,7 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
             qty_planned_today=planned_today.get(code, 0.0),
             qty_weekly_total=total,
             qty_weekly_used=used,
+            qty_weekly_fed=weekly_fed.get(code, 0.0),
             qty_weekly_remaining=remaining,
         )
     return result
