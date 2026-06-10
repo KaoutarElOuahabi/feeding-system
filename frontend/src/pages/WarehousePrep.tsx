@@ -1,5 +1,6 @@
-import { Fragment, useRef, useState } from 'react';
+import { Fragment, useEffect, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -98,6 +99,34 @@ export function WarehousePrep() {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
 
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
+
+  // Deep link from the Coming Requests board: ?line_id=&status=&focus= pre-loads
+  // the queue on that line and expands the clicked request line, ready to scan.
+  const [searchParams] = useSearchParams();
+  useEffect(() => {
+    const lineParam = searchParams.get('line_id');
+    const statusParam = searchParams.get('status');
+    const focusParam = searchParams.get('focus');
+    if (lineParam !== null) {
+      const lid = Number(lineParam);
+      if (Number.isFinite(lid)) {
+        setLineId(lid);
+        setCommittedLineId(lid);
+      }
+    }
+    if (statusParam) {
+      setStatus(statusParam as StatusFilter);
+      setCommittedStatus(statusParam as StatusFilter);
+    }
+    if (lineParam !== null || statusParam) {
+      setSubmitted(true);
+    }
+    if (focusParam !== null) {
+      const fid = Number(focusParam);
+      if (Number.isFinite(fid)) setExpanded(new Set([fid]));
+    }
+    // Run when the deep-link params change (e.g. clicking another board row).
+  }, [searchParams]);
 
   const linesQuery = useQuery({
     queryKey: ['production-lines'],
