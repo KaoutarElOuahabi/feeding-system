@@ -7,7 +7,14 @@ from app.core.database import get_db
 from app.core.security import require_role
 from app.models.requests import RequestLineStatus
 from app.models.users import User
-from app.schemas.warehouse import ScanRequest, ScanResult, WarehouseQueueItem
+from app.schemas.requests import RequestLineRead
+from app.schemas.warehouse import (
+    ScanRecord,
+    ScanRequest,
+    ScanResult,
+    UndoResult,
+    WarehouseQueueItem,
+)
 from app.services import warehouse as warehouse_service
 
 require_logistics = require_role("logistics")
@@ -31,6 +38,40 @@ def scan(
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> ScanResult:
-    return warehouse_service.scan_material(
-        db, current_user, payload.material_code, payload.storage_unit
+    """Scan one HU box — material/qty/bin are read from stock by HU."""
+    return warehouse_service.scan_hu(
+        db, current_user, payload.hu, payload.qty, payload.line_id
     )
+
+
+@router.get(
+    "/request-lines/{request_line_id}/scans", response_model=list[ScanRecord]
+)
+def list_scans(
+    request_line_id: int,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> list[ScanRecord]:
+    return warehouse_service.list_scans(db, request_line_id)
+
+
+@router.patch(
+    "/request-lines/{request_line_id}/done", response_model=RequestLineRead
+)
+def mark_done(
+    request_line_id: int,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> RequestLineRead:
+    """Close a request line — the warehouse decides it has fed enough."""
+    return warehouse_service.mark_done(db, current_user, request_line_id)
+
+
+@router.post("/scans/{scan_id}/undo", response_model=UndoResult)
+def undo_scan(
+    scan_id: int,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> UndoResult:
+    """Reverse a mis-scan: restore stock, subtract from qty_fed (never hard-deleted)."""
+    return warehouse_service.undo_scan(db, current_user, scan_id)

@@ -29,6 +29,9 @@ class Stock(Base):
     )
     storage_type: Mapped[str | None] = mapped_column(String(10))  # ST: 211 (WH), 981 (AUDIT)
     storage_bin: Mapped[str | None] = mapped_column(String(30))
+    # Handling unit / box barcode (LT10 "Storage Unit"). One row per HU box where
+    # present; rows without an HU are aggregated per bin (hu = ''). Scanned to feed.
+    hu: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("''"))
     quantity: Mapped[Decimal] = mapped_column(
         Numeric(14, 3), nullable=False, server_default=text("0")
     )
@@ -37,8 +40,9 @@ class Stock(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("material_code", "storage_type", "storage_bin"),
+        UniqueConstraint("storage_type", "storage_bin", "material_code", "hu"),
         Index("idx_stock_material", "material_code"),
+        Index("idx_stock_hu", "hu"),
     )
 
 

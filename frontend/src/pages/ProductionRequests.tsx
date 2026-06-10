@@ -37,14 +37,14 @@ const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'ALL', label: 'All' },
   { value: 'SENT', label: 'Sent' },
   { value: 'IN_PROGRESS', label: 'In Progress' },
-  { value: 'CONFIRMED', label: 'Confirmed' },
+  { value: 'DONE', label: 'Done' },
   { value: 'CANCELLED', label: 'Cancelled' },
 ];
 
 const STATUS_CHIP: Record<RequestLineStatus, { label: string; color: ChipProps['color'] }> = {
   SENT: { label: 'Sent', color: 'info' },
   IN_PROGRESS: { label: 'In Progress', color: 'warning' },
-  CONFIRMED: { label: 'Confirmed', color: 'success' },
+  DONE: { label: 'Done', color: 'success' },
   CANCELLED: { label: 'Cancelled', color: 'default' },
 };
 
@@ -188,6 +188,7 @@ export function ProductionRequests() {
                 <TableRow>
                   <TableCell>Material</TableCell>
                   <TableCell align="right">Quantity</TableCell>
+                  <TableCell align="right">Fed</TableCell>
                   <TableCell>Status</TableCell>
                   <TableCell>Requested At</TableCell>
                   <TableCell align="right">Actions</TableCell>
@@ -201,6 +202,7 @@ export function ProductionRequests() {
                     <TableRow key={line.id} hover>
                       <TableCell>{line.material_code}</TableCell>
                       <TableCell align="right">{line.quantity}</TableCell>
+                      <TableCell align="right">{line.qty_fed}</TableCell>
                       <TableCell>
                         <Chip size="small" label={chip.label} color={chip.color} />
                       </TableCell>
@@ -217,18 +219,23 @@ export function ProductionRequests() {
                             Cancel
                           </Button>
                         )}
-                        {line.status === 'IN_PROGRESS' && (
-                          <Button
-                            size="small"
-                            color="success"
-                            variant="contained"
-                            startIcon={<CheckCircleIcon />}
-                            disabled={isRowPending}
-                            onClick={() => receiveMutation.mutate(line.id)}
-                          >
-                            Receive
-                          </Button>
-                        )}
+                        {/* Optional acknowledgement — the warehouse scan is the proof of
+                            feeding, so this only stamps the team leader's own receipt. */}
+                        {(line.status === 'IN_PROGRESS' || line.status === 'DONE') &&
+                          (line.received_at ? (
+                            <Chip size="small" variant="outlined" color="success" label="Received" />
+                          ) : (
+                            <Button
+                              size="small"
+                              color="success"
+                              variant="outlined"
+                              startIcon={<CheckCircleIcon />}
+                              disabled={isRowPending}
+                              onClick={() => receiveMutation.mutate(line.id)}
+                            >
+                              Receive
+                            </Button>
+                          ))}
                       </TableCell>
                     </TableRow>
                   );

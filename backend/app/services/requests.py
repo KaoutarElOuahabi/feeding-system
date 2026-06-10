@@ -224,13 +224,18 @@ def cancel_request_line(db: Session, user: User, line_id: int) -> RequestLine:
 
 
 def receive_request_line(db: Session, user: User, line_id: int) -> RequestLine:
+    """Optional team-leader acknowledgement of receipt.
+
+    The warehouse scan is the proof of feeding, so this is not required to close
+    a line — it only stamps received_at for the team leader's own record. The
+    line's status is left untouched (the warehouse owns the lifecycle).
+    """
     line = _get_owned_line(db, user, line_id)
-    if line.status in (RequestLineStatus.CONFIRMED, RequestLineStatus.CANCELLED):
+    if line.status == RequestLineStatus.CANCELLED:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
-            f"Cannot receive a line in status {line.status}",
+            "Cannot acknowledge a cancelled line",
         )
-    line.status = RequestLineStatus.CONFIRMED
     line.received_at = _utcnow_naive()
     db.commit()
     db.refresh(line)

@@ -28,6 +28,7 @@ class RequestLineRead(BaseModel):
     request_id: int
     material_code: str
     quantity: float
+    qty_fed: float  # how much the warehouse has scanned/fed so far
     status: RequestLineStatus
     storage_unit: str | None
     prepared_at: datetime | None

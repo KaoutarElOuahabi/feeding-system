@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { Fragment, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -7,8 +7,11 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Collapse,
   FormControl,
+  IconButton,
   InputLabel,
+  LinearProgress,
   MenuItem,
   Paper,
   Select,
@@ -26,13 +29,20 @@ import {
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
 import SearchIcon from '@mui/icons-material/Search';
+import CheckCircleIcon from '@mui/icons-material/CheckCircle';
+import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
+import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
+import UndoIcon from '@mui/icons-material/Undo';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type {
   ProductionLine,
   RequestLineStatus,
+  ScanRecord,
+  ScanRequest,
   ScanResult,
+  UndoResult,
   WarehouseQueueItem,
 } from '../api/types';
 
@@ -43,16 +53,19 @@ type StatusFilter = RequestLineStatus;
 const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'SENT', label: 'Sent' },
   { value: 'IN_PROGRESS', label: 'In Progress' },
-  { value: 'CONFIRMED', label: 'Confirmed' },
+  { value: 'DONE', label: 'Done' },
   { value: 'CANCELLED', label: 'Cancelled' },
 ];
 
 const STATUS_CHIP: Record<RequestLineStatus, { label: string; color: ChipProps['color'] }> = {
   SENT: { label: 'Sent', color: 'info' },
   IN_PROGRESS: { label: 'In Progress', color: 'warning' },
-  CONFIRMED: { label: 'Confirmed', color: 'success' },
+  DONE: { label: 'Done', color: 'success' },
   CANCELLED: { label: 'Cancelled', color: 'default' },
 };
+
+// Open lines can still be fed/closed; DONE/CANCELLED are read-only history.
+const OPEN_STATUSES: RequestLineStatus[] = ['SENT', 'IN_PROGRESS'];
 
 function formatTimestamp(iso: string): string {
   // Backend stores naive UTC; treat the string as UTC so local time is correct.
@@ -72,11 +85,13 @@ export function WarehousePrep() {
   const [committedStatus, setCommittedStatus] = useState<StatusFilter>('SENT');
   const [submitted, setSubmitted] = useState(false);
 
-  // Scan fields
-  const [materialCode, setMaterialCode] = useState('');
-  const [storageUnit, setStorageUnit] = useState('');
-  const materialRef = useRef<HTMLInputElement>(null);
-  const storageRef = useRef<HTMLInputElement>(null);
+  // Scan fields: scan an HU box; quantity is optional (defaults to the whole box).
+  const [hu, setHu] = useState('');
+  const [qty, setQty] = useState('');
+  const huRef = useRef<HTMLInputElement>(null);
+
+  // Which queue rows are expanded to show their scans.
+  const [expanded, setExpanded] = useState<Set<number>>(new Set());
 
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
 
@@ -103,34 +118,90 @@ export function WarehousePrep() {
   // The backend already filters by the committed status; show what it returns.
   const rows = queueQuery.data ?? [];
 
+  function refreshQueue() {
+    queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
+    queryClient.invalidateQueries({ queryKey: ['line-scans'] });
+  }
+
   const scanMutation = useMutation({
-    mutationFn: async (payload: { material_code: string; storage_unit: string }) => {
+    mutationFn: async (payload: ScanRequest) => {
       const { data } = await apiClient.post<ScanResult>('/warehouse/scan', payload);
       return data;
     },
-    onSuccess: () => {
-      setToast({ msg: 'Parts has been completed', severity: 'success' });
+    onSuccess: (result) => {
+      setToast({
+        msg: `Fed ${result.qty_scanned} from HU ${result.hu} → ${result.material_code} (${result.qty_fed} of ${result.qty_requested})`,
+        severity: 'success',
+      });
       resetScanFields();
-      queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
+      refreshQueue();
     },
     onError: (error) => {
       setToast({ msg: apiErrorMessage(error, 'Scan failed.'), severity: 'error' });
-      // Ready the operator for the next scan attempt.
       resetScanFields();
     },
   });
 
+  const markDoneMutation = useMutation({
+    mutationFn: async (requestLineId: number) => {
+      const { data } = await apiClient.patch(
+        `/warehouse/request-lines/${requestLineId}/done`,
+      );
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Request line marked done.', severity: 'success' });
+      refreshQueue();
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to mark done.'), severity: 'error' });
+    },
+  });
+
+  const undoMutation = useMutation({
+    mutationFn: async (scanId: number) => {
+      const { data } = await apiClient.post<UndoResult>(`/warehouse/scans/${scanId}/undo`);
+      return data;
+    },
+    onSuccess: (result) => {
+      setToast({
+        msg: `Scan undone — stock restored (now ${result.qty_fed} of ${result.qty_requested}).`,
+        severity: 'success',
+      });
+      refreshQueue();
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to undo scan.'), severity: 'error' });
+    },
+  });
+
   function resetScanFields() {
-    setMaterialCode('');
-    setStorageUnit('');
+    setHu('');
+    setQty('');
     // Defer focus until after the controlled inputs clear.
-    setTimeout(() => materialRef.current?.focus(), 0);
+    setTimeout(() => huRef.current?.focus(), 0);
+  }
+
+  function submitScan() {
+    const box = hu.trim();
+    if (box === '' || scanMutation.isPending) return;
+    const parsedQty = qty.trim() === '' ? undefined : Number(qty);
+    if (parsedQty !== undefined && (!Number.isFinite(parsedQty) || parsedQty <= 0)) {
+      setToast({ msg: 'Quantity must be a positive number.', severity: 'error' });
+      return;
+    }
+    scanMutation.mutate({
+      hu: box,
+      qty: parsedQty,
+      line_id: committedLineId === '' ? undefined : committedLineId,
+    });
   }
 
   function handleSubmit() {
     setCommittedLineId(lineId);
     setCommittedStatus(status);
     setSubmitted(true);
+    setExpanded(new Set());
     queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
   }
 
@@ -139,24 +210,18 @@ export function WarehousePrep() {
     setLineId(value === ('' as unknown as number) ? '' : (value as number));
   }
 
-  function handleMaterialKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+  function handleHuKeyDown(event: KeyboardEvent<HTMLInputElement>) {
     if (event.key !== 'Enter') return;
     event.preventDefault();
-    if (materialCode.trim() === '') return;
-    storageRef.current?.focus();
+    submitScan();
   }
 
-  function handleStorageKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    if (materialCode.trim() === '') {
-      materialRef.current?.focus();
-      return;
-    }
-    if (storageUnit.trim() === '' || scanMutation.isPending) return;
-    scanMutation.mutate({
-      material_code: materialCode.trim(),
-      storage_unit: storageUnit.trim(),
+  function toggleExpanded(requestLineId: number) {
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(requestLineId)) next.delete(requestLineId);
+      else next.add(requestLineId);
+      return next;
     });
   }
 
@@ -167,8 +232,8 @@ export function WarehousePrep() {
           Warehouse Preparation
         </Typography>
         <Typography color="text.secondary">
-          Filter the open queue, then scan the part material and its storage unit to prepare each
-          request.
+          Filter the queue, then scan each HU box to feed it. The box's material, quantity and bin
+          are read from stock — the scan is the proof of feeding. Close a line with Mark done.
         </Typography>
       </Box>
 
@@ -237,39 +302,49 @@ export function WarehousePrep() {
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
           <QrCodeScannerIcon color="primary" />
           <Typography variant="subtitle1" fontWeight={600}>
-            Scan
+            Scan HU box
           </Typography>
         </Box>
-        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2}>
+        <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'flex-start' }}>
           <TextField
-            label="Scan parts material"
+            label="Scan HU barcode"
             placeholder="Scan or type, then Enter"
             fullWidth
-            value={materialCode}
-            inputRef={materialRef}
-            onChange={(e) => setMaterialCode(e.target.value)}
-            onKeyDown={handleMaterialKeyDown}
+            value={hu}
+            inputRef={huRef}
+            onChange={(e) => setHu(e.target.value)}
+            onKeyDown={handleHuKeyDown}
             autoFocus
-            autoComplete="off"
-          />
-          <TextField
-            label="Scan storage unit"
-            placeholder="Scan or type, then Enter"
-            fullWidth
-            value={storageUnit}
-            inputRef={storageRef}
-            onChange={(e) => setStorageUnit(e.target.value)}
-            onKeyDown={handleStorageKeyDown}
             autoComplete="off"
             disabled={scanMutation.isPending}
           />
+          <TextField
+            label="Qty (optional)"
+            placeholder="Whole box"
+            type="number"
+            sx={{ minWidth: 160 }}
+            value={qty}
+            onChange={(e) => setQty(e.target.value)}
+            onKeyDown={handleHuKeyDown}
+            autoComplete="off"
+            disabled={scanMutation.isPending}
+          />
+          <Button
+            variant="contained"
+            onClick={submitScan}
+            disabled={scanMutation.isPending || hu.trim() === ''}
+            sx={{ height: 56, px: 4 }}
+          >
+            Feed
+          </Button>
         </Stack>
         <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
-          Scan the material (focus jumps to storage unit), then scan the storage unit to complete.
+          Leave quantity blank to feed the whole box. The box is matched to the oldest open request
+          line for its material. One line can take many boxes.
         </Typography>
       </Paper>
 
-      {/* Queue / confirmation table */}
+      {/* Queue table */}
       {queueQuery.isError && (
         <Alert severity="error">
           {apiErrorMessage(queueQuery.error, 'Failed to load the queue.')}
@@ -296,33 +371,97 @@ export function WarehousePrep() {
             <Table>
               <TableHead>
                 <TableRow>
+                  <TableCell sx={{ width: 48 }} />
                   <TableCell>Material</TableCell>
-                  <TableCell align="right">Quantity</TableCell>
+                  <TableCell align="right">Requested</TableCell>
+                  <TableCell>Fed</TableCell>
+                  <TableCell align="right">Stock</TableCell>
                   <TableCell>Status</TableCell>
                   <TableCell>Requested At</TableCell>
+                  <TableCell align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {rows.map((item) => {
                   const chip = STATUS_CHIP[item.status];
+                  const isOpen = expanded.has(item.request_line_id);
+                  const canEdit = OPEN_STATUSES.includes(item.status);
+                  const pct =
+                    item.qty_requested > 0
+                      ? Math.min(100, (item.qty_fed / item.qty_requested) * 100)
+                      : 0;
                   return (
-                    <TableRow key={item.request_line_id} hover>
-                      <TableCell>
-                        <Typography variant="body2" fontWeight={600}>
-                          {item.material_code}
-                        </Typography>
-                        {item.material_desc && (
-                          <Typography variant="caption" color="text.secondary">
-                            {item.material_desc}
+                    <Fragment key={item.request_line_id}>
+                      <TableRow hover>
+                        <TableCell>
+                          <IconButton
+                            size="small"
+                            onClick={() => toggleExpanded(item.request_line_id)}
+                            aria-label="show scans"
+                          >
+                            {isOpen ? <KeyboardArrowUpIcon /> : <KeyboardArrowDownIcon />}
+                          </IconButton>
+                        </TableCell>
+                        <TableCell>
+                          <Typography variant="body2" fontWeight={600}>
+                            {item.material_code}
                           </Typography>
-                        )}
-                      </TableCell>
-                      <TableCell align="right">{item.qty_requested}</TableCell>
-                      <TableCell>
-                        <Chip size="small" label={chip.label} color={chip.color} />
-                      </TableCell>
-                      <TableCell>{formatTimestamp(item.requested_at)}</TableCell>
-                    </TableRow>
+                          {item.material_desc && (
+                            <Typography variant="caption" color="text.secondary">
+                              {item.material_desc}
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell align="right">{item.qty_requested}</TableCell>
+                        <TableCell sx={{ minWidth: 140 }}>
+                          <Typography variant="body2">
+                            {item.qty_fed} / {item.qty_requested}
+                          </Typography>
+                          <LinearProgress
+                            variant="determinate"
+                            value={pct}
+                            color={item.qty_fed >= item.qty_requested ? 'success' : 'warning'}
+                            sx={{ mt: 0.5, borderRadius: 1 }}
+                          />
+                        </TableCell>
+                        <TableCell align="right">{item.qty_in_stock}</TableCell>
+                        <TableCell>
+                          <Chip size="small" label={chip.label} color={chip.color} />
+                        </TableCell>
+                        <TableCell>{formatTimestamp(item.requested_at)}</TableCell>
+                        <TableCell align="right">
+                          {canEdit && (
+                            <Button
+                              size="small"
+                              color="success"
+                              variant="contained"
+                              startIcon={<CheckCircleIcon />}
+                              disabled={
+                                markDoneMutation.isPending &&
+                                markDoneMutation.variables === item.request_line_id
+                              }
+                              onClick={() => markDoneMutation.mutate(item.request_line_id)}
+                            >
+                              Mark done
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                      <TableRow>
+                        <TableCell sx={{ py: 0, border: 0 }} colSpan={8}>
+                          <Collapse in={isOpen} timeout="auto" unmountOnExit>
+                            <ScansSubTable
+                              requestLineId={item.request_line_id}
+                              canUndo={canEdit}
+                              onUndo={(scanId) => undoMutation.mutate(scanId)}
+                              undoPendingId={
+                                undoMutation.isPending ? (undoMutation.variables ?? null) : null
+                              }
+                            />
+                          </Collapse>
+                        </TableCell>
+                      </TableRow>
+                    </Fragment>
                   );
                 })}
               </TableBody>
@@ -344,5 +483,80 @@ export function WarehousePrep() {
         ) : undefined}
       </Snackbar>
     </Stack>
+  );
+}
+
+interface ScansSubTableProps {
+  requestLineId: number;
+  canUndo: boolean;
+  onUndo: (scanId: number) => void;
+  undoPendingId: number | null;
+}
+
+function ScansSubTable({ requestLineId, canUndo, onUndo, undoPendingId }: ScansSubTableProps) {
+  const scansQuery = useQuery({
+    queryKey: ['line-scans', requestLineId],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ScanRecord[]>(
+        `/warehouse/request-lines/${requestLineId}/scans`,
+      );
+      return data;
+    },
+  });
+
+  const scans = scansQuery.data ?? [];
+
+  return (
+    <Box sx={{ m: 2 }}>
+      <Typography variant="subtitle2" gutterBottom>
+        Scans
+      </Typography>
+      {scansQuery.isLoading ? (
+        <CircularProgress size={20} />
+      ) : scansQuery.isError ? (
+        <Alert severity="error">
+          {apiErrorMessage(scansQuery.error, 'Failed to load scans.')}
+        </Alert>
+      ) : scans.length === 0 ? (
+        <Typography variant="body2" color="text.secondary">
+          No boxes scanned into this line yet.
+        </Typography>
+      ) : (
+        <Table size="small">
+          <TableHead>
+            <TableRow>
+              <TableCell>HU</TableCell>
+              <TableCell align="right">Qty</TableCell>
+              <TableCell>Bin</TableCell>
+              <TableCell>Scanned At</TableCell>
+              <TableCell align="right">Action</TableCell>
+            </TableRow>
+          </TableHead>
+          <TableBody>
+            {scans.map((scan) => (
+              <TableRow key={scan.scan_id}>
+                <TableCell>{scan.hu}</TableCell>
+                <TableCell align="right">{scan.qty_scanned}</TableCell>
+                <TableCell>{scan.storage_bin ?? '—'}</TableCell>
+                <TableCell>{formatTimestamp(scan.scanned_at)}</TableCell>
+                <TableCell align="right">
+                  {canUndo && (
+                    <Button
+                      size="small"
+                      color="warning"
+                      startIcon={<UndoIcon />}
+                      disabled={undoPendingId === scan.scan_id}
+                      onClick={() => onUndo(scan.scan_id)}
+                    >
+                      Undo
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </Box>
   );
 }

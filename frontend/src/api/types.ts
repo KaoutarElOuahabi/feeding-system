@@ -63,13 +63,14 @@ export interface PartMaterialPlan {
 
 // ---- Requests ----
 
-export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'CONFIRMED' | 'CANCELLED';
+export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED';
 
 export interface RequestLine {
   id: number;
   request_id: number;
   material_code: string;
   quantity: number;
+  qty_fed: number; // how much the warehouse has scanned/fed so far
   status: RequestLineStatus;
   storage_unit: string | null;
   prepared_at: string | null;
@@ -110,18 +111,44 @@ export interface WarehouseQueueItem {
   material_code: string;
   material_desc: string | null;
   qty_requested: number;
+  qty_fed: number; // fed so far (sum of non-voided scans)
   qty_in_stock: number;
   requested_at: string;
   status: RequestLineStatus;
 }
 
+// Scan one HU box. Material/qty/bin are read from stock by HU on the backend.
+export interface ScanRequest {
+  hu: string;
+  qty?: number | null; // optional partial; defaults to the whole box
+  line_id?: number | null; // disambiguate when the material is open on several lines
+}
+
 export interface ScanResult {
-  id: number;
-  request_id: number;
+  scan_id: number;
+  request_line_id: number;
   material_code: string;
-  quantity: number;
+  hu: string;
+  storage_bin: string | null;
+  qty_scanned: number;
+  qty_fed: number; // line total fed so far
+  qty_requested: number;
   status: RequestLineStatus;
-  storage_unit: string | null;
-  prepared_by: number | null;
-  prepared_at: string | null;
+}
+
+export interface ScanRecord {
+  scan_id: number;
+  request_line_id: number;
+  hu: string;
+  qty_scanned: number;
+  storage_bin: string | null;
+  scanned_at: string;
+}
+
+export interface UndoResult {
+  scan_id: number;
+  request_line_id: number;
+  qty_fed: number;
+  qty_requested: number;
+  status: RequestLineStatus;
 }

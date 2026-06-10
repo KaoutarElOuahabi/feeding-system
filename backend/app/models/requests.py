@@ -1,7 +1,7 @@
 """Demand headers (`requests`) and their lines (`request_lines`).
 
 The request-line lifecycle (status lives on the line):
-    SENT -> IN_PROGRESS -> CONFIRMED, or CANCELLED (only while still SENT).
+    SENT -> IN_PROGRESS -> DONE, or CANCELLED (only while still SENT).
 """
 
 from datetime import datetime
@@ -9,6 +9,7 @@ from decimal import Decimal
 from enum import StrEnum
 
 from sqlalchemy import (
+    Boolean,
     CheckConstraint,
     DateTime,
     ForeignKey,
@@ -25,11 +26,16 @@ from app.core.database import Base
 
 
 class RequestLineStatus(StrEnum):
-    """Lifecycle of a request line: SENT -> IN_PROGRESS -> CONFIRMED, or CANCELLED."""
+    """Lifecycle of a request line: SENT -> IN_PROGRESS -> DONE, or CANCELLED.
+
+    The warehouse scan is the proof of feeding: scanning HU boxes moves a line to
+    IN_PROGRESS and accumulates qty_fed; the warehouse closes it with DONE. Team
+    leader receipt confirmation (received_at) is optional and does not gate this.
+    """
 
     SENT = "SENT"
     IN_PROGRESS = "IN_PROGRESS"
-    CONFIRMED = "CONFIRMED"
+    DONE = "DONE"
     CANCELLED = "CANCELLED"
 
 
@@ -64,23 +70,71 @@ class RequestLine(Base):
     material_code: Mapped[str] = mapped_column(
         ForeignKey("materials.material_code"), nullable=False
     )
-    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
-    # SENT | IN_PROGRESS | CONFIRMED | CANCELLED
+    quantity: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)  # requested
+    # How much the warehouse has actually fed so far (sum of this line's scans).
+    # Tracked separately from the requested quantity — whole HU boxes may over- or
+    # under-shoot the request; the warehouse uses judgment.
+    qty_fed: Mapped[Decimal] = mapped_column(
+        Numeric(14, 3), nullable=False, server_default=text("0")
+    )
+    # SENT | IN_PROGRESS | DONE | CANCELLED
     status: Mapped[str] = mapped_column(
         String(15), nullable=False, server_default=text("'SENT'")
     )
-    storage_unit: Mapped[str | None] = mapped_column(String(30))  # scanned by warehouse
+    storage_unit: Mapped[str | None] = mapped_column(String(30))  # last bin scanned
     prepared_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     prepared_at: Mapped[datetime | None] = mapped_column(DateTime)
-    received_at: Mapped[datetime | None] = mapped_column(DateTime)
+    received_at: Mapped[datetime | None] = mapped_column(DateTime)  # optional TL ack
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
 
     request: Mapped["Request"] = relationship(back_populates="lines")
+    scans: Mapped[list["Scan"]] = relationship(
+        back_populates="request_line",
+        cascade="all, delete-orphan",
+        order_by="Scan.id",
+    )
 
     __table_args__ = (
         CheckConstraint("quantity > 0", name="quantity_positive"),
         Index("idx_reqlines_status", "status"),
         Index("idx_reqlines_request", "request_id"),
     )
+
+
+class Scan(Base):
+    """One HU box scanned into a request line (proof of feeding).
+
+    A request line can have many scans; each records the box (HU), how much it
+    fed, the bin it came from, and who/when. Stock for that HU is reduced when
+    the scan is recorded.
+
+    Scans are never hard-deleted. A mis-scan is reversed with an *undo*, which
+    sets ``voided`` (recording who/when), restores the HU's stock, and subtracts
+    qty_scanned from the line's qty_fed. Only non-voided scans count as fed.
+    """
+
+    __tablename__ = "scans"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    request_line_id: Mapped[int] = mapped_column(
+        ForeignKey("request_lines.id", ondelete="CASCADE"), nullable=False
+    )
+    hu: Mapped[str] = mapped_column(String(40), nullable=False)  # box / storage-unit barcode
+    qty_scanned: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
+    storage_bin: Mapped[str | None] = mapped_column(String(30))
+    scanned_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
+    scanned_at: Mapped[datetime] = mapped_column(
+        DateTime, nullable=False, server_default=func.now()
+    )
+    # Soft-delete: a voided scan is an undone mis-scan. Kept for the audit trail.
+    voided: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("0")
+    )
+    voided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    voided_at: Mapped[datetime | None] = mapped_column(DateTime)
+
+    request_line: Mapped["RequestLine"] = relationship(back_populates="scans")
+
+    __table_args__ = (Index("idx_scans_request_line", "request_line_id"),)
