@@ -26,6 +26,7 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   logistics: [
     { label: 'Coming Requests', path: '/board' },
     { label: 'Warehouse', path: '/warehouse' },
+    { label: 'History', path: '/history' },
   ],
   admin: [],
 };

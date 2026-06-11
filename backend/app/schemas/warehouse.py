@@ -85,3 +85,30 @@ class UndoResult(BaseModel):
     qty_fed: float  # line total fed after the undo
     qty_requested: float
     status: RequestLineStatus
+
+
+class HistoryItem(BaseModel):
+    """One processed request line for the traceability history (read-only).
+
+    Proves who requested what, who fed it, when, and whether it was on time.
+    ``result`` is ON_TIME / LATE against the 2h feeding target, or null when the
+    line was never fed (no scans yet, or cancelled).
+    """
+
+    request_line_id: int
+    request_id: int
+    material_code: str
+    material_desc: str | None
+    production_line: str
+    part_number: str | None
+    qty_requested: float
+    qty_fed: float
+    requested_by_name: str
+    requested_by_personnel_id: str
+    fed_by: list[str]  # distinct scanner names (who physically fed it)
+    batches: list[str]  # distinct batch numbers fed, for traceability
+    requested_at: datetime
+    fed_at: datetime | None  # time of the last scan (~ when feeding finished)
+    time_taken_seconds: float | None  # request -> last scan; null if never fed
+    result: str | None  # "ON_TIME" | "LATE" | None
+    status: RequestLineStatus

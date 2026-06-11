@@ -124,6 +124,9 @@ class Scan(Base):
     hu: Mapped[str] = mapped_column(String(40), nullable=False)  # box / storage-unit barcode
     qty_scanned: Mapped[Decimal] = mapped_column(Numeric(14, 3), nullable=False)
     storage_bin: Mapped[str | None] = mapped_column(String(30))
+    # Batch of the box fed, captured at scan time so traceability stays exact even
+    # after stock is re-imported (no need to join back to the live stock table).
+    batch: Mapped[str] = mapped_column(String(40), nullable=False, server_default=text("''"))
     scanned_by: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False)
     scanned_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()

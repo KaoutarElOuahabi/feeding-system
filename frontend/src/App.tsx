@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
 import { ProtectedRoute } from './auth/ProtectedRoute';
 import { ComingRequests } from './pages/ComingRequests';
+import { History } from './pages/History';
 import { Home } from './pages/Home';
 import { Login } from './pages/Login';
 import { ProductionNew } from './pages/ProductionNew';
@@ -52,6 +53,14 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
               <WarehousePrep />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/history"
+          element={
+            <ProtectedRoute allowedRoles={['logistics']}>
+              <History />
             </ProtectedRoute>
           }
         />

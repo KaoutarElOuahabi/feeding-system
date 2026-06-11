@@ -165,3 +165,24 @@ export interface UndoResult {
   qty_requested: number;
   status: RequestLineStatus;
 }
+
+// One processed request line for the traceability history (read-only).
+export interface HistoryItem {
+  request_line_id: number;
+  request_id: number;
+  material_code: string;
+  material_desc: string | null;
+  production_line: string;
+  part_number: string | null;
+  qty_requested: number;
+  qty_fed: number;
+  requested_by_name: string;
+  requested_by_personnel_id: string;
+  fed_by: string[]; // who physically scanned/fed it
+  batches: string[]; // batch numbers fed
+  requested_at: string;
+  fed_at: string | null; // time of the last scan (~ when feeding finished)
+  time_taken_seconds: number | null; // request -> last scan; null if never fed
+  result: 'ON_TIME' | 'LATE' | null;
+  status: RequestLineStatus;
+}

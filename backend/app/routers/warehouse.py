@@ -1,5 +1,7 @@
 """Warehouse/logistics endpoints (logistics role only)."""
 
+from datetime import date
+
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
@@ -8,6 +10,7 @@ from app.core.security import require_role
 from app.models.users import User
 from app.schemas.requests import RequestLineRead
 from app.schemas.warehouse import (
+    HistoryItem,
     ScanRecord,
     ScanRequest,
     ScanResult,
@@ -30,6 +33,18 @@ def get_queue(
     db: Session = Depends(get_db),
 ) -> list[WarehouseQueueItem]:
     return warehouse_service.get_queue(db, line_id, status)
+
+
+@router.get("/history", response_model=list[HistoryItem])
+def get_history(
+    day: date | None = None,
+    line_id: int | None = None,
+    result: str | None = None,  # "ON_TIME" | "LATE" to filter, else all
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> list[HistoryItem]:
+    """Read-only feeding history for a day: who requested, who fed, when, on-time."""
+    return warehouse_service.get_history(db, day, line_id, result)
 
 
 @router.post("/scan", response_model=ScanResult)

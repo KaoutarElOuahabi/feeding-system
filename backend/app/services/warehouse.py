@@ -9,10 +9,11 @@ DONE (never automatically). The scan's concurrency guard is a single conditional
 ``UPDATE stock ... WHERE quantity >= :q`` so the same box can't be fed twice.
 """
 
-from datetime import UTC, datetime
+from collections import defaultdict
+from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import case, func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.models.master_data import Material, PartNumber, ProductionLine
@@ -20,6 +21,7 @@ from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.stock import Stock
 from app.models.users import User
 from app.schemas.warehouse import (
+    HistoryItem,
     ScanRecord,
     ScanResult,
     StockBox,
@@ -29,6 +31,15 @@ from app.schemas.warehouse import (
 
 # Statuses a scan may still feed into.
 _OPEN_STATUSES = (RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS)
+
+# Feeding target: a request fed within this window of being sent counts as on time.
+_FEEDING_LIMIT = timedelta(hours=2)
+# Request lines that belong on the traceability history (everything past "just sent").
+_HISTORY_STATUSES = (
+    RequestLineStatus.IN_PROGRESS,
+    RequestLineStatus.DONE,
+    RequestLineStatus.CANCELLED,
+)
 
 
 def _utcnow_naive() -> datetime:
@@ -171,6 +182,7 @@ def scan_hu(
     stock_id = box.id
     material_code = box.material_code
     storage_bin = box.storage_bin
+    box_batch = box.batch  # captured now so the scan keeps exact batch traceability
     available = float(box.quantity)
     scan_qty = available if qty is None else float(qty)
     if scan_qty > available:
@@ -222,6 +234,7 @@ def scan_hu(
             hu=hu,
             qty_scanned=scan_qty,
             storage_bin=storage_bin,
+            batch=box_batch,
             scanned_by=user_id,
         )
     )
@@ -346,24 +359,26 @@ def undo_scan(db: Session, user: User, scan_id: int) -> UndoResult:
 
     qty = scan.qty_scanned
 
-    # Put the stock back on the HU row it came from (same material + bin).
+    # Put the stock back on the exact box it came from (material + bin + HU + batch).
     restored = db.execute(
         update(Stock)
         .where(
             Stock.hu == scan.hu,
             Stock.material_code == line.material_code,
             Stock.storage_bin == scan.storage_bin,
+            Stock.batch == scan.batch,
         )
         .values(quantity=Stock.quantity + qty, last_updated=now)
         .execution_options(synchronize_session=False)
     ).rowcount
     if restored == 0:
-        # The HU row was re-imported away; recreate it so the stock isn't lost.
+        # The box row was re-imported away; recreate it so the stock isn't lost.
         db.add(
             Stock(
                 material_code=line.material_code,
                 storage_bin=scan.storage_bin,
                 hu=scan.hu,
+                batch=scan.batch,
                 quantity=qty,
                 last_updated=now,
             )
@@ -388,3 +403,114 @@ def undo_scan(db: Session, user: User, scan_id: int) -> UndoResult:
         qty_requested=float(line.quantity),
         status=line.status,
     )
+
+
+def get_history(
+    db: Session,
+    day: date | None = None,
+    line_id: int | None = None,
+    result: str | None = None,
+) -> list[HistoryItem]:
+    """Traceability history for a day: processed lines with who/when/on-time.
+
+    Covers IN_PROGRESS, DONE and CANCELLED lines whose request was created on
+    ``day`` (defaults to today, UTC). For each line it gathers who physically fed
+    it (scanners), the batches fed, the time of the last scan as the "fed" time,
+    and an ON_TIME / LATE verdict against the 2h target. ``result`` filters to
+    ON_TIME or LATE; read-only.
+    """
+    if day is None:
+        day = datetime.now(UTC).date()
+    day_start = datetime.combine(day, time.min)
+    day_end = day_start + timedelta(days=1)
+
+    stmt = (
+        select(
+            RequestLine.id.label("request_line_id"),
+            Request.id.label("request_id"),
+            RequestLine.material_code.label("material_code"),
+            Material.description.label("material_desc"),
+            ProductionLine.name.label("production_line"),
+            PartNumber.part_number.label("part_number"),
+            RequestLine.quantity.label("qty_requested"),
+            RequestLine.qty_fed.label("qty_fed"),
+            User.full_name.label("requested_by_name"),
+            User.personnel_id.label("requested_by_personnel_id"),
+            Request.created_at.label("requested_at"),
+            RequestLine.status.label("status"),
+        )
+        .join(Request, Request.id == RequestLine.request_id)
+        .join(ProductionLine, ProductionLine.id == Request.production_line_id)
+        .join(User, User.id == Request.requested_by)
+        .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
+        .join(Material, Material.material_code == RequestLine.material_code)
+        .where(
+            RequestLine.status.in_(_HISTORY_STATUSES),
+            Request.created_at >= day_start,
+            Request.created_at < day_end,
+        )
+        .order_by(Request.created_at.desc(), RequestLine.id.desc())
+    )
+    if line_id is not None:
+        stmt = stmt.where(Request.production_line_id == line_id)
+    rows = db.execute(stmt).all()
+    if not rows:
+        return []
+
+    # One pass over the lines' non-voided scans: who fed, which batches, last scan.
+    # Batch is read straight off the scan row (captured at scan time) — exact, with
+    # no dependency on the live stock table.
+    line_ids = [r.request_line_id for r in rows]
+    feeders: dict[int, set[str]] = defaultdict(set)
+    batches: dict[int, set[str]] = defaultdict(set)
+    last_scan: dict[int, datetime] = {}
+    scan_rows = db.execute(
+        select(
+            Scan.request_line_id,
+            Scan.scanned_at,
+            User.full_name.label("scanner"),
+            Scan.batch,
+        )
+        .join(User, User.id == Scan.scanned_by)
+        .where(Scan.request_line_id.in_(line_ids), Scan.voided.is_(False))
+    ).all()
+    for s in scan_rows:
+        feeders[s.request_line_id].add(s.scanner)
+        if s.batch:
+            batches[s.request_line_id].add(s.batch)
+        prev = last_scan.get(s.request_line_id)
+        if prev is None or s.scanned_at > prev:
+            last_scan[s.request_line_id] = s.scanned_at
+
+    items: list[HistoryItem] = []
+    for r in rows:
+        fed_at = last_scan.get(r.request_line_id)
+        taken = (fed_at - r.requested_at).total_seconds() if fed_at else None
+        if taken is None:
+            verdict = None
+        else:
+            verdict = "LATE" if taken > _FEEDING_LIMIT.total_seconds() else "ON_TIME"
+        if result is not None and verdict != result:
+            continue
+        items.append(
+            HistoryItem(
+                request_line_id=r.request_line_id,
+                request_id=r.request_id,
+                material_code=r.material_code,
+                material_desc=r.material_desc,
+                production_line=r.production_line,
+                part_number=r.part_number,
+                qty_requested=float(r.qty_requested),
+                qty_fed=float(r.qty_fed),
+                requested_by_name=r.requested_by_name,
+                requested_by_personnel_id=r.requested_by_personnel_id,
+                fed_by=sorted(feeders.get(r.request_line_id, set())),
+                batches=sorted(batches.get(r.request_line_id, set()), key=_fifo_key),
+                requested_at=r.requested_at,
+                fed_at=fed_at,
+                time_taken_seconds=taken,
+                result=verdict,
+                status=r.status,
+            )
+        )
+    return items
