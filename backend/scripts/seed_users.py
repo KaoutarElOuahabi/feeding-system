@@ -40,6 +40,12 @@ SEED_USERS = [
         "password": "Logistics#1",
     },
     {
+        "personnel_id": "7000",
+        "full_name": "Test Procurement",
+        "role": "procurement",
+        "password": "Procure#1",
+    },
+    {
         "personnel_id": "1000",
         "full_name": "Test Admin",
         "role": "admin",

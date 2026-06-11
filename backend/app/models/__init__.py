@@ -13,6 +13,7 @@ from app.models.master_data import (
     ProductionLine,
     WeeklyAdjustment,
 )
+from app.models.procurement import ProcurementRequest
 from app.models.requests import Request, RequestLine, Scan
 from app.models.stock import Stock, StockImportLog
 from app.models.users import User, UserLine
@@ -32,4 +33,5 @@ __all__ = [
     "Request",
     "RequestLine",
     "Scan",
+    "ProcurementRequest",
 ]

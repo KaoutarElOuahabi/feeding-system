@@ -1,4 +1,4 @@
-export type Role = 'team_leader' | 'logistics' | 'admin';
+export type Role = 'team_leader' | 'logistics' | 'procurement' | 'admin';
 
 export interface User {
   id: number;
@@ -164,6 +164,62 @@ export interface UndoResult {
   qty_fed: number;
   qty_requested: number;
   status: RequestLineStatus;
+}
+
+// ---- Procurement loop (Stage C) ----
+
+export type ProcurementStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
+// A team leader's request for more than the weekly quantity, decided by procurement.
+export interface ProcurementRequest {
+  id: number;
+  production_line_id: number;
+  production_line: string;
+  part_number_id: number;
+  part_number: string;
+  material_code: string;
+  material_desc: string | null;
+  uom: string | null;
+  qty_requested: number;
+  qty_approved: number | null;
+  status: ProcurementStatus;
+  requested_by_name: string;
+  requested_by_personnel_id: string;
+  accepted_by: number | null; // user id of the claimer (null until accepted)
+  accepted_by_name: string | null; // who claimed it (null until accepted)
+  requester_comment: string | null;
+  procurement_comment: string | null; // reason / note back
+  created_at: string;
+  decided_at: string | null;
+}
+
+export interface ProcurementRequestCreate {
+  production_line_id: number;
+  part_number_id: number;
+  material_code: string;
+  qty_requested: number;
+  requester_comment?: string | null;
+}
+
+// ---- Control / freeze list (Stage C) ----
+
+export type ControlFlag = 'OVER' | 'AT_LIMIT' | 'NEAR';
+
+export interface ControlMaterialRow {
+  production_line_id: number;
+  production_line: string;
+  part_number_id: number;
+  part_number: string;
+  material_code: string;
+  material_desc: string | null;
+  uom: string | null;
+  qty_weekly_total: number;
+  qty_weekly_used: number;
+  qty_weekly_fed: number;
+  qty_weekly_remaining: number;
+  manual_adjustment: number;
+  frozen: boolean;
+  flag: ControlFlag;
 }
 
 // One processed request line for the traceability history (read-only).

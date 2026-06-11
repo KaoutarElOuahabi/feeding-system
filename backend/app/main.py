@@ -13,11 +13,13 @@ from app.core.rate_limit import limiter
 from app.routers import (
     admin,
     auth,
+    control,
     daily_plan,
     health,
     lines,
     materials,
     part_numbers,
+    procurement,
     requests,
     users,
     warehouse,
@@ -58,6 +60,8 @@ def create_app() -> FastAPI:
     app.include_router(requests.router)
     app.include_router(warehouse.router)
     app.include_router(admin.router)
+    app.include_router(procurement.router)
+    app.include_router(control.router)
 
     return app
 

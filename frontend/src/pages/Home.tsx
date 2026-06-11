@@ -12,6 +12,12 @@ export function Home() {
   if (user?.role === 'logistics') {
     return <Navigate to="/warehouse" replace />;
   }
+  if (user?.role === 'procurement') {
+    return <Navigate to="/procurement/approvals" replace />;
+  }
+  if (user?.role === 'admin') {
+    return <Navigate to="/control" replace />;
+  }
 
   return (
     <Paper sx={{ p: 4 }}>

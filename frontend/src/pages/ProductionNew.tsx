@@ -41,6 +41,8 @@ import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
 import SendIcon from '@mui/icons-material/Send';
 import BlockIcon from '@mui/icons-material/Block';
+import AddShoppingCartIcon from '@mui/icons-material/AddShoppingCart';
+import HourglassEmptyIcon from '@mui/icons-material/HourglassEmpty';
 import axios from 'axios';
 
 import { apiClient } from '../api/client';
@@ -48,6 +50,8 @@ import { apiErrorMessage } from '../api/errors';
 import type {
   PartMaterialPlan,
   PartNumber,
+  ProcurementRequest,
+  ProcurementRequestCreate,
   ProductionLine,
   ProductionRequest,
   RequestCreate,
@@ -98,11 +102,15 @@ function quantityError(value: string): string | null {
 function AvailableMaterialCard({
   material,
   added,
+  procurementPending,
   onAdd,
+  onRequestMore,
 }: {
   material: PartMaterialPlan;
   added: boolean;
+  procurementPending: boolean;
   onAdd: () => void;
+  onRequestMore: () => void;
 }) {
   const limitReached = material.qty_weekly_remaining <= 0;
   const disabled = added || limitReached;
@@ -157,13 +165,33 @@ function AvailableMaterialCard({
         </Typography>
       </Box>
       {limitReached ? (
-        <Chip
-          icon={<BlockIcon />}
-          label="Weekly limit reached"
-          size="small"
-          color="error"
-          variant="outlined"
-        />
+        <Stack spacing={0.5} alignItems="flex-end">
+          <Chip
+            icon={<BlockIcon />}
+            label="Weekly limit reached"
+            size="small"
+            color="error"
+            variant="outlined"
+          />
+          {procurementPending ? (
+            <Chip
+              icon={<HourglassEmptyIcon />}
+              label="Procurement pending"
+              size="small"
+              color="warning"
+              variant="outlined"
+            />
+          ) : (
+            <Button
+              size="small"
+              startIcon={<AddShoppingCartIcon />}
+              onClick={onRequestMore}
+              sx={{ whiteSpace: 'nowrap' }}
+            >
+              Request more
+            </Button>
+          )}
+        </Stack>
       ) : (
         <Tooltip title={added ? 'Already added' : 'Add to request'}>
           <span>
@@ -187,6 +215,10 @@ export function ProductionNew() {
   const [toast, setToast] = useState<{ msg: string; severity: ToastSeverity } | null>(null);
   // Soft double-send confirm: re-requesting the same PN today is allowed.
   const [confirmOpen, setConfirmOpen] = useState(false);
+  // "Request more from procurement" dialog (opened when a material's week is exhausted).
+  const [procureTarget, setProcureTarget] = useState<PartMaterialPlan | null>(null);
+  const [procureQty, setProcureQty] = useState('');
+  const [procureComment, setProcureComment] = useState('');
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -231,6 +263,25 @@ export function ProductionNew() {
     },
   });
 
+  // My pending procurement requests — to show "Procurement pending" on a material
+  // whose weekly limit is reached (so the team leader doesn't re-ask).
+  const myProcurementQuery = useQuery({
+    queryKey: ['my-procurement-requests'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ProcurementRequest[]>('/procurement-requests/mine');
+      return data;
+    },
+  });
+
+  const pendingProcurementCodes = useMemo(() => {
+    if (partId === '') return new Set<string>();
+    return new Set(
+      (myProcurementQuery.data ?? [])
+        .filter((r) => r.part_number_id === partId && r.status === 'PENDING')
+        .map((r) => r.material_code),
+    );
+  }, [myProcurementQuery.data, partId]);
+
   // ---- Mutation ----
   const createMutation = useMutation({
     mutationFn: async (payload: RequestCreate) => {
@@ -252,6 +303,27 @@ export function ProductionNew() {
       });
     },
   });
+
+  // Ask procurement for more of a material whose weekly quantity is exhausted.
+  const procurementMutation = useMutation({
+    mutationFn: async (payload: ProcurementRequestCreate) => {
+      const { data } = await apiClient.post<ProcurementRequest>('/procurement-requests', payload);
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Request sent to procurement for approval.', severity: 'success' });
+      setProcureTarget(null);
+      queryClient.invalidateQueries({ queryKey: ['my-procurement-requests'] });
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to request from procurement.'), severity: 'error' }),
+  });
+
+  function openProcure(material: PartMaterialPlan) {
+    setProcureTarget(material);
+    setProcureQty('');
+    setProcureComment('');
+  }
 
   const selectedCodes = useMemo(() => new Set(selected.map((s) => s.material_code)), [selected]);
 
@@ -485,7 +557,9 @@ export function ProductionNew() {
                     key={material.material_code}
                     material={material}
                     added={selectedCodes.has(material.material_code)}
+                    procurementPending={pendingProcurementCodes.has(material.material_code)}
                     onAdd={() => addMaterial(material)}
+                    onRequestMore={() => openProcure(material)}
                   />
                 ))}
               </Stack>
@@ -641,6 +715,74 @@ export function ProductionNew() {
           <Button onClick={() => setConfirmOpen(false)}>Cancel</Button>
           <Button variant="contained" startIcon={<SendIcon />} onClick={doSend}>
             Send anyway
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Request more from procurement — when a material's weekly quantity is reached. */}
+      <Dialog
+        open={procureTarget !== null}
+        onClose={() => setProcureTarget(null)}
+        fullWidth
+        maxWidth="xs"
+      >
+        <DialogTitle>Request more from procurement</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ mb: 2 }}>
+            {procureTarget && (
+              <>
+                The weekly quantity for <strong>{procureTarget.material_code}</strong>
+                {procureTarget.description ? ` (${procureTarget.description})` : ''} is used up.
+                Ask procurement to approve more — once approved, it's added back to this week's
+                remaining and becomes requestable again.
+              </>
+            )}
+          </DialogContentText>
+          <TextField
+            label="Extra quantity needed"
+            type="number"
+            fullWidth
+            value={procureQty}
+            onChange={(e) => setProcureQty(e.target.value)}
+            error={procureQty.trim() !== '' && !(Number(procureQty) > 0)}
+            helperText={
+              procureQty.trim() !== '' && !(Number(procureQty) > 0) ? 'Must be > 0' : ' '
+            }
+            inputProps={{ min: 0, step: 'any' }}
+            sx={{ mb: 2 }}
+          />
+          <TextField
+            label="Reason / comment (optional)"
+            fullWidth
+            multiline
+            minRows={2}
+            value={procureComment}
+            onChange={(e) => setProcureComment(e.target.value)}
+          />
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setProcureTarget(null)}>Cancel</Button>
+          <Button
+            variant="contained"
+            startIcon={<AddShoppingCartIcon />}
+            disabled={
+              lineId === '' ||
+              partId === '' ||
+              !(Number(procureQty) > 0) ||
+              procurementMutation.isPending
+            }
+            onClick={() => {
+              if (lineId === '' || partId === '' || procureTarget === null) return;
+              procurementMutation.mutate({
+                production_line_id: lineId,
+                part_number_id: partId,
+                material_code: procureTarget.material_code,
+                qty_requested: Number(procureQty),
+                requester_comment: procureComment.trim() || null,
+              });
+            }}
+          >
+            Send to procurement
           </Button>
         </DialogActions>
       </Dialog>

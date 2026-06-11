@@ -28,7 +28,11 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'Warehouse', path: '/warehouse' },
     { label: 'History', path: '/history' },
   ],
-  admin: [],
+  procurement: [
+    { label: 'Approvals', path: '/procurement/approvals' },
+    { label: 'Control List', path: '/control' },
+  ],
+  admin: [{ label: 'Control List', path: '/control' }],
 };
 
 function initials(name: string): string {
