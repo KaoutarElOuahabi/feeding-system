@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.database import get_db
-from app.models.users import User
+from app.models.users import User, UserStatus
 
 # Token-type claim values — used to keep refresh tokens from being accepted as
 # access tokens and vice versa.
@@ -107,7 +107,8 @@ def get_current_user(
         raise credentials_exception
 
     user = db.get(User, int(subject))
-    if user is None or not user.is_active:
+    # Reject tokens for deactivated or not-yet-approved/rejected accounts.
+    if user is None or not user.is_active or user.status != UserStatus.ACTIVE:
         raise credentials_exception
     return user
 

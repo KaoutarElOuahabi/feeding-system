@@ -12,5 +12,6 @@ class UserRead(BaseModel):
     personnel_id: str
     full_name: str
     role: str
+    status: str
     is_active: bool
     created_at: datetime

@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Navigate, useNavigate } from 'react-router-dom';
+import { Link as RouterLink, Navigate, useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import {
   Alert,
@@ -9,6 +9,7 @@ import {
   Button,
   CircularProgress,
   Container,
+  Link,
   Paper,
   TextField,
   Typography,
@@ -94,6 +95,12 @@ export function Login() {
           >
             {submitting ? <CircularProgress size={24} color="inherit" /> : 'Sign in'}
           </Button>
+          <Typography variant="body2" align="center" sx={{ mt: 2 }}>
+            New here?{' '}
+            <Link component={RouterLink} to="/signup">
+              Create an account
+            </Link>
+          </Typography>
         </Box>
       </Paper>
     </Container>

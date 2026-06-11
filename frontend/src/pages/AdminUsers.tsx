@@ -1,0 +1,493 @@
+import { useMemo, useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import {
+  Alert,
+  Box,
+  Button,
+  Checkbox,
+  Chip,
+  CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogTitle,
+  FormControl,
+  InputLabel,
+  ListItemText,
+  MenuItem,
+  OutlinedInput,
+  Paper,
+  Select,
+  Snackbar,
+  Stack,
+  Switch,
+  Table,
+  TableBody,
+  TableCell,
+  TableContainer,
+  TableHead,
+  TableRow,
+  TextField,
+  Typography,
+} from '@mui/material';
+import type { ChipProps, SelectChangeEvent } from '@mui/material';
+import CheckIcon from '@mui/icons-material/Check';
+import CloseIcon from '@mui/icons-material/Close';
+import PersonAddAlt1Icon from '@mui/icons-material/PersonAddAlt1';
+import EditIcon from '@mui/icons-material/Edit';
+
+import { apiClient } from '../api/client';
+import { apiErrorMessage } from '../api/errors';
+import { useAuth } from '../auth/AuthContext';
+import { ALL_ROLES, SELF_SIGNUP_ROLES, roleLabel } from '../auth/roles';
+import type {
+  AdminUser,
+  AdminUserUpdate,
+  ProductionLine,
+  Role,
+  UserStatus,
+} from '../api/types';
+
+const STATUS_COLOR: Record<UserStatus, ChipProps['color']> = {
+  pending: 'warning',
+  active: 'success',
+  rejected: 'default',
+};
+
+function formatDate(iso: string): string {
+  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
+  const d = new Date(normalized);
+  return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
+}
+
+export function AdminUsers() {
+  const { user: me } = useAuth();
+  const queryClient = useQueryClient();
+  const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
+
+  // Create-account dialog state.
+  const [createOpen, setCreateOpen] = useState(false);
+  const [cPersonnel, setCPersonnel] = useState('');
+  const [cName, setCName] = useState('');
+  const [cPassword, setCPassword] = useState('');
+  const [cRole, setCRole] = useState<Role>('team_leader');
+
+  // Assign-lines dialog state.
+  const [linesTarget, setLinesTarget] = useState<AdminUser | null>(null);
+  const [selectedLineIds, setSelectedLineIds] = useState<number[]>([]);
+
+  const usersQuery = useQuery({
+    queryKey: ['admin-users'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<AdminUser[]>('/admin/users');
+      return data;
+    },
+  });
+
+  const linesQuery = useQuery({
+    queryKey: ['production-lines'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ProductionLine[]>('/production-lines');
+      return data;
+    },
+  });
+
+  function invalidate() {
+    queryClient.invalidateQueries({ queryKey: ['admin-users'] });
+  }
+
+  const updateMutation = useMutation({
+    mutationFn: async (vars: { id: number; patch: AdminUserUpdate }) => {
+      const { data } = await apiClient.patch<AdminUser>(`/admin/users/${vars.id}`, vars.patch);
+      return data;
+    },
+    onSuccess: () => invalidate(),
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to update user.'), severity: 'error' }),
+  });
+
+  const createMutation = useMutation({
+    mutationFn: async () => {
+      const { data } = await apiClient.post<AdminUser>('/admin/users', {
+        personnel_id: cPersonnel.trim(),
+        full_name: cName.trim(),
+        password: cPassword,
+        role: cRole,
+      });
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Account created.', severity: 'success' });
+      setCreateOpen(false);
+      setCPersonnel('');
+      setCName('');
+      setCPassword('');
+      setCRole('team_leader');
+      invalidate();
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to create account.'), severity: 'error' }),
+  });
+
+  const linesMutation = useMutation({
+    mutationFn: async (vars: { id: number; line_ids: number[] }) => {
+      const { data } = await apiClient.put<ProductionLine[]>(`/admin/users/${vars.id}/lines`, {
+        line_ids: vars.line_ids,
+      });
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Lines updated.', severity: 'success' });
+      setLinesTarget(null);
+      invalidate();
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to update lines.'), severity: 'error' }),
+  });
+
+  const allUsers = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
+  const pending = useMemo(() => allUsers.filter((u) => u.status === 'pending'), [allUsers]);
+  const others = useMemo(() => allUsers.filter((u) => u.status !== 'pending'), [allUsers]);
+
+  function openLines(user: AdminUser) {
+    setLinesTarget(user);
+    setSelectedLineIds(user.lines.map((l) => l.id));
+  }
+
+  function handleLinesChange(event: SelectChangeEvent<number[]>) {
+    const value = event.target.value;
+    setSelectedLineIds(typeof value === 'string' ? [] : (value as number[]));
+  }
+
+  const createValid =
+    cPersonnel.trim() !== '' && cName.trim() !== '' && cPassword.length >= 8 && !createMutation.isPending;
+
+  return (
+    <Stack spacing={3}>
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+        <Box>
+          <Typography variant="h5" gutterBottom>
+            Users
+          </Typography>
+          <Typography color="text.secondary">
+            Approve new signups, manage roles and access, and assign production lines to team
+            leaders.
+          </Typography>
+        </Box>
+        <Button
+          variant="contained"
+          startIcon={<PersonAddAlt1Icon />}
+          onClick={() => setCreateOpen(true)}
+        >
+          Create account
+        </Button>
+      </Box>
+
+      {usersQuery.isError && (
+        <Alert severity="error">{apiErrorMessage(usersQuery.error, 'Failed to load users.')}</Alert>
+      )}
+
+      {usersQuery.isLoading ? (
+        <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+          <CircularProgress />
+        </Box>
+      ) : (
+        <>
+          {/* Pending signups — focused call to action */}
+          {pending.length > 0 && (
+            <Paper sx={{ p: 2 }}>
+              <Typography variant="subtitle1" fontWeight={600} gutterBottom>
+                Pending approvals ({pending.length})
+              </Typography>
+              <TableContainer>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Name</TableCell>
+                      <TableCell>Personnel ID</TableCell>
+                      <TableCell>Requested role</TableCell>
+                      <TableCell>Requested</TableCell>
+                      <TableCell align="right">Decision</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {pending.map((u) => (
+                      <TableRow key={u.id} hover>
+                        <TableCell>{u.full_name}</TableCell>
+                        <TableCell>{u.personnel_id}</TableCell>
+                        <TableCell>{roleLabel(u.role)}</TableCell>
+                        <TableCell>{formatDate(u.created_at)}</TableCell>
+                        <TableCell align="right">
+                          <Stack direction="row" spacing={1} justifyContent="flex-end">
+                            <Button
+                              size="small"
+                              variant="contained"
+                              color="success"
+                              startIcon={<CheckIcon />}
+                              disabled={updateMutation.isPending}
+                              onClick={() =>
+                                updateMutation.mutate({ id: u.id, patch: { status: 'active' } })
+                              }
+                            >
+                              Approve
+                            </Button>
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              color="error"
+                              startIcon={<CloseIcon />}
+                              disabled={updateMutation.isPending}
+                              onClick={() =>
+                                updateMutation.mutate({ id: u.id, patch: { status: 'rejected' } })
+                              }
+                            >
+                              Reject
+                            </Button>
+                          </Stack>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            </Paper>
+          )}
+
+          {/* All accounts */}
+          <Paper>
+            <TableContainer>
+              <Table size="small">
+                <TableHead>
+                  <TableRow>
+                    <TableCell>User</TableCell>
+                    <TableCell>Role</TableCell>
+                    <TableCell>Status</TableCell>
+                    <TableCell align="center">Active</TableCell>
+                    <TableCell>Lines</TableCell>
+                    <TableCell align="right">Actions</TableCell>
+                  </TableRow>
+                </TableHead>
+                <TableBody>
+                  {others.map((u) => {
+                    const isSelf = u.id === me?.id;
+                    return (
+                      <TableRow key={u.id} hover>
+                        <TableCell>
+                          <Typography variant="body2" fontWeight={600}>
+                            {u.full_name}
+                            {isSelf && (
+                              <Typography component="span" variant="caption" color="text.secondary">
+                                {' '}
+                                (you)
+                              </Typography>
+                            )}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary">
+                            ID {u.personnel_id}
+                          </Typography>
+                        </TableCell>
+                        <TableCell>
+                          <Select<Role>
+                            size="small"
+                            value={u.role}
+                            disabled={isSelf || updateMutation.isPending}
+                            onChange={(e) =>
+                              updateMutation.mutate({
+                                id: u.id,
+                                patch: { role: e.target.value as Role },
+                              })
+                            }
+                            sx={{ minWidth: 150 }}
+                          >
+                            {ALL_ROLES.map((r) => (
+                              <MenuItem key={r} value={r}>
+                                {roleLabel(r)}
+                              </MenuItem>
+                            ))}
+                          </Select>
+                        </TableCell>
+                        <TableCell>
+                          <Chip
+                            size="small"
+                            color={STATUS_COLOR[u.status]}
+                            label={u.status}
+                            variant={u.status === 'rejected' ? 'outlined' : 'filled'}
+                          />
+                        </TableCell>
+                        <TableCell align="center">
+                          <Switch
+                            checked={u.is_active}
+                            disabled={isSelf || updateMutation.isPending}
+                            onChange={(e) =>
+                              updateMutation.mutate({
+                                id: u.id,
+                                patch: { is_active: e.target.checked },
+                              })
+                            }
+                          />
+                        </TableCell>
+                        <TableCell sx={{ maxWidth: 260 }}>
+                          {u.role === 'team_leader' ? (
+                            u.lines.length > 0 ? (
+                              <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
+                                {u.lines.map((l) => (
+                                  <Chip key={l.id} size="small" variant="outlined" label={l.name} />
+                                ))}
+                              </Box>
+                            ) : (
+                              <Typography variant="caption" color="text.secondary">
+                                No lines assigned
+                              </Typography>
+                            )
+                          ) : (
+                            <Typography variant="caption" color="text.secondary">
+                              —
+                            </Typography>
+                          )}
+                        </TableCell>
+                        <TableCell align="right">
+                          <Stack direction="row" spacing={1} justifyContent="flex-end">
+                            {u.status === 'rejected' && (
+                              <Button
+                                size="small"
+                                color="success"
+                                startIcon={<CheckIcon />}
+                                disabled={updateMutation.isPending}
+                                onClick={() =>
+                                  updateMutation.mutate({ id: u.id, patch: { status: 'active' } })
+                                }
+                              >
+                                Approve
+                              </Button>
+                            )}
+                            {u.role === 'team_leader' && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                startIcon={<EditIcon />}
+                                onClick={() => openLines(u)}
+                              >
+                                Edit lines
+                              </Button>
+                            )}
+                          </Stack>
+                        </TableCell>
+                      </TableRow>
+                    );
+                  })}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          </Paper>
+        </>
+      )}
+
+      {/* Create account dialog */}
+      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} fullWidth maxWidth="xs">
+        <DialogTitle>Create account</DialogTitle>
+        <DialogContent>
+          <TextField
+            label="Full name"
+            fullWidth
+            margin="normal"
+            value={cName}
+            onChange={(e) => setCName(e.target.value)}
+          />
+          <TextField
+            label="Personnel ID"
+            fullWidth
+            margin="normal"
+            value={cPersonnel}
+            onChange={(e) => setCPersonnel(e.target.value)}
+          />
+          <TextField
+            label="Password"
+            type="password"
+            fullWidth
+            margin="normal"
+            value={cPassword}
+            onChange={(e) => setCPassword(e.target.value)}
+            error={cPassword !== '' && cPassword.length < 8}
+            helperText="At least 8 characters"
+          />
+          <TextField
+            label="Role"
+            select
+            fullWidth
+            margin="normal"
+            value={cRole}
+            onChange={(e) => setCRole(e.target.value as Role)}
+          >
+            {/* Admin can create any role directly, including admin. */}
+            {[...SELF_SIGNUP_ROLES, 'admin' as Role].map((r) => (
+              <MenuItem key={r} value={r}>
+                {roleLabel(r)}
+              </MenuItem>
+            ))}
+          </TextField>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
+          <Button variant="contained" disabled={!createValid} onClick={() => createMutation.mutate()}>
+            Create
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* Assign-lines dialog */}
+      <Dialog open={linesTarget !== null} onClose={() => setLinesTarget(null)} fullWidth maxWidth="xs">
+        <DialogTitle>Assign lines — {linesTarget?.full_name}</DialogTitle>
+        <DialogContent>
+          <FormControl fullWidth sx={{ mt: 1 }}>
+            <InputLabel id="lines-label">Production lines</InputLabel>
+            <Select<number[]>
+              labelId="lines-label"
+              multiple
+              value={selectedLineIds}
+              onChange={handleLinesChange}
+              input={<OutlinedInput label="Production lines" />}
+              renderValue={(selected) =>
+                (linesQuery.data ?? [])
+                  .filter((l) => selected.includes(l.id))
+                  .map((l) => l.name)
+                  .join(', ')
+              }
+            >
+              {(linesQuery.data ?? []).map((line) => (
+                <MenuItem key={line.id} value={line.id}>
+                  <Checkbox checked={selectedLineIds.includes(line.id)} />
+                  <ListItemText primary={line.name} />
+                </MenuItem>
+              ))}
+            </Select>
+          </FormControl>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setLinesTarget(null)}>Cancel</Button>
+          <Button
+            variant="contained"
+            disabled={linesMutation.isPending}
+            onClick={() =>
+              linesTarget && linesMutation.mutate({ id: linesTarget.id, line_ids: selectedLineIds })
+            }
+          >
+            Save
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Snackbar
+        open={toast !== null}
+        autoHideDuration={5000}
+        onClose={() => setToast(null)}
+        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+      >
+        {toast ? (
+          <Alert severity={toast.severity} onClose={() => setToast(null)} sx={{ width: '100%' }}>
+            {toast.msg}
+          </Alert>
+        ) : undefined}
+      </Snackbar>
+    </Stack>
+  );
+}

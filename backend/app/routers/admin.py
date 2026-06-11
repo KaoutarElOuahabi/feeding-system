@@ -12,10 +12,13 @@ from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dates import week_start
-from app.core.security import require_role
+from app.core.security import hash_password, require_role
 from app.models.master_data import PartNumber, ProductionLine, WeeklyAdjustment
-from app.models.users import User, UserLine
+from app.models.users import User, UserLine, UserStatus
 from app.schemas.admin import (
+    AdminUserCreate,
+    AdminUserRead,
+    AdminUserUpdate,
     UserLinesUpdate,
     WeeklyAdjustmentRead,
     WeeklyAdjustmentSet,
@@ -26,6 +29,109 @@ from app.services import planning
 require_admin = require_role("admin")
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+
+
+# --- user management --------------------------------------------------------
+def _lines_by_user(db: Session) -> dict[int, list[ProductionLine]]:
+    """user_id -> assigned production lines (one query, grouped in Python)."""
+    rows = db.execute(
+        select(UserLine.user_id, ProductionLine)
+        .join(ProductionLine, ProductionLine.id == UserLine.line_id)
+        .order_by(ProductionLine.name)
+    ).all()
+    grouped: dict[int, list[ProductionLine]] = {}
+    for user_id, line in rows:
+        grouped.setdefault(user_id, []).append(line)
+    return grouped
+
+
+def _to_admin_user(user: User, lines: list[ProductionLine]) -> AdminUserRead:
+    return AdminUserRead(
+        id=user.id,
+        personnel_id=user.personnel_id,
+        full_name=user.full_name,
+        role=user.role,
+        status=user.status,
+        is_active=user.is_active,
+        created_at=user.created_at,
+        lines=[ProductionLineRead.model_validate(li) for li in lines],
+    )
+
+
+@router.get("/users", response_model=list[AdminUserRead])
+def list_users(db: Session = Depends(get_db)) -> list[AdminUserRead]:
+    """All users with role, status, and assigned lines. Pending first, then by name."""
+    # Pending signups float to the top so they're acted on; then alphabetical.
+    users = list(
+        db.scalars(
+            select(User).order_by(
+                (User.status != UserStatus.PENDING), User.full_name
+            )
+        ).all()
+    )
+    lines_map = _lines_by_user(db)
+    return [_to_admin_user(u, lines_map.get(u.id, [])) for u in users]
+
+
+@router.post("/users", response_model=AdminUserRead, status_code=status.HTTP_201_CREATED)
+def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> AdminUserRead:
+    """Create an account directly — active immediately, no approval step."""
+    existing = db.scalar(
+        select(User).where(User.personnel_id == payload.personnel_id)
+    )
+    if existing is not None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "An account with this personnel ID already exists",
+        )
+    user = User(
+        personnel_id=payload.personnel_id,
+        full_name=payload.full_name,
+        password_hash=hash_password(payload.password),
+        role=payload.role,
+        status=UserStatus.ACTIVE,
+    )
+    db.add(user)
+    db.commit()
+    db.refresh(user)
+    return _to_admin_user(user, [])
+
+
+@router.patch("/users/{user_id}", response_model=AdminUserRead)
+def update_user(
+    user_id: int,
+    payload: AdminUserUpdate,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserRead:
+    """Update a user: rename, change role, approve/reject (status), or (de)activate."""
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+
+    # Guard against an admin locking themselves out of admin access.
+    if user_id == current_user.id:
+        loses_admin = payload.role is not None and payload.role != "admin"
+        deactivates = payload.is_active is False
+        not_active = payload.status is not None and payload.status != UserStatus.ACTIVE
+        if loses_admin or deactivates or not_active:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "You cannot remove your own admin access.",
+            )
+
+    if payload.full_name is not None:
+        user.full_name = payload.full_name
+    if payload.role is not None:
+        user.role = payload.role
+    if payload.status is not None:
+        user.status = payload.status
+    if payload.is_active is not None:
+        user.is_active = payload.is_active
+    db.commit()
+    db.refresh(user)
+    lines_map = _lines_by_user(db)
+    return _to_admin_user(user, lines_map.get(user.id, []))
 
 
 @router.get("/users/{user_id}/lines", response_model=list[ProductionLineRead])

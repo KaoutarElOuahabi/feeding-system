@@ -17,6 +17,7 @@ import {
 
 import type { Role } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
+import { roleLabel } from '../auth/roles';
 
 const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   team_leader: [
@@ -32,7 +33,12 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'Approvals', path: '/procurement/approvals' },
     { label: 'Control List', path: '/control' },
   ],
-  admin: [{ label: 'Control List', path: '/control' }],
+  planner: [],
+  manager: [],
+  admin: [
+    { label: 'Users', path: '/admin/users' },
+    { label: 'Control List', path: '/control' },
+  ],
 };
 
 function initials(name: string): string {
@@ -100,9 +106,7 @@ export function NavBar() {
             </IconButton>
           </Tooltip>
           <Menu anchorEl={anchorEl} open={anchorEl !== null} onClose={() => setAnchorEl(null)}>
-            <MenuItem disabled sx={{ textTransform: 'capitalize' }}>
-              {user.role.replace('_', ' ')}
-            </MenuItem>
+            <MenuItem disabled>{roleLabel(user.role)}</MenuItem>
             <MenuItem
               onClick={() => {
                 setAnchorEl(null);

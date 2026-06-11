@@ -2,6 +2,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 
 import { AppLayout } from './components/AppLayout';
 import { ProtectedRoute } from './auth/ProtectedRoute';
+import { AdminUsers } from './pages/AdminUsers';
 import { ComingRequests } from './pages/ComingRequests';
 import { ControlList } from './pages/ControlList';
 import { History } from './pages/History';
@@ -10,12 +11,14 @@ import { Login } from './pages/Login';
 import { ProcurementApprovals } from './pages/ProcurementApprovals';
 import { ProductionNew } from './pages/ProductionNew';
 import { ProductionRequests } from './pages/ProductionRequests';
+import { Signup } from './pages/Signup';
 import { WarehousePrep } from './pages/WarehousePrep';
 
 export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route path="/signup" element={<Signup />} />
 
       <Route element={<AppLayout />}>
         <Route
@@ -79,6 +82,14 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ControlList />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/admin/users"
+          element={
+            <ProtectedRoute allowedRoles={['admin']}>
+              <AdminUsers />
             </ProtectedRoute>
           }
         />

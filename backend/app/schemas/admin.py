@@ -1,6 +1,61 @@
-"""Admin schemas: line assignment and weekly freeze/release overrides."""
+"""Admin schemas: user management, line assignment, weekly freeze/release."""
 
-from pydantic import BaseModel, Field
+from datetime import datetime
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.core.roles import ROLES
+from app.models.users import UserStatus
+from app.schemas.catalog import ProductionLineRead
+
+
+def _validate_role(value: str) -> str:
+    if value not in ROLES:
+        raise ValueError(f"Role must be one of: {', '.join(sorted(ROLES))}")
+    return value
+
+
+class AdminUserCreate(BaseModel):
+    """Admin creates an account directly — active immediately (no approval needed)."""
+
+    personnel_id: str = Field(..., min_length=1, max_length=20)
+    full_name: str = Field(..., min_length=1, max_length=120)
+    password: str = Field(..., min_length=8, max_length=128)
+    role: str
+
+    @field_validator("role")
+    @classmethod
+    def _role(cls, value: str) -> str:
+        return _validate_role(value)
+
+
+class AdminUserUpdate(BaseModel):
+    """Partial update of a user: rename, change role, approve/reject, (de)activate."""
+
+    full_name: str | None = Field(default=None, min_length=1, max_length=120)
+    role: str | None = None
+    status: UserStatus | None = None
+    is_active: bool | None = None
+
+    @field_validator("role")
+    @classmethod
+    def _role(cls, value: str | None) -> str | None:
+        return None if value is None else _validate_role(value)
+
+
+class AdminUserRead(BaseModel):
+    """A user as shown on the admin page, with assigned production lines."""
+
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    personnel_id: str
+    full_name: str
+    role: str
+    status: str
+    is_active: bool
+    created_at: datetime
+    lines: list[ProductionLineRead] = Field(default_factory=list)
 
 
 class UserLinesUpdate(BaseModel):

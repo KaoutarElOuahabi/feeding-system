@@ -16,7 +16,7 @@ export function Home() {
     return <Navigate to="/procurement/approvals" replace />;
   }
   if (user?.role === 'admin') {
-    return <Navigate to="/control" replace />;
+    return <Navigate to="/admin/users" replace />;
   }
 
   return (

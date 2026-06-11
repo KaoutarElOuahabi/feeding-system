@@ -1,6 +1,7 @@
 """User accounts (login = Personnel ID + password). Maps the `users` table."""
 
 from datetime import datetime
+from enum import StrEnum
 
 from sqlalchemy import (
     Boolean,
@@ -17,6 +18,23 @@ from sqlalchemy.orm import Mapped, mapped_column
 from app.core.database import Base
 
 
+class UserStatus(StrEnum):
+    """Signup approval lifecycle.
+
+    PENDING  — signed up, awaiting admin approval (cannot log in).
+    ACTIVE   — approved (or created directly by admin); may log in.
+    REJECTED — signup turned down (cannot log in).
+
+    Independent of ``is_active``, the separate activate/deactivate switch: an
+    ACTIVE account can still be deactivated by an admin. Login requires
+    status == ACTIVE *and* is_active.
+    """
+
+    PENDING = "pending"
+    ACTIVE = "active"
+    REJECTED = "rejected"
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -25,9 +43,14 @@ class User(Base):
     full_name: Mapped[str] = mapped_column(String(120), nullable=False)
     # Hash only — never the plaintext password (Argon2id, set in the auth phase).
     password_hash: Mapped[str] = mapped_column(String(255), nullable=False)
-    # 'team_leader' | 'logistics' | 'admin'
+    # 'team_leader' | 'logistics' | 'procurement' | 'planner' | 'manager' | 'admin'
     role: Mapped[str] = mapped_column(
         String(20), nullable=False, server_default=text("'team_leader'")
+    )
+    # Signup approval state — see UserStatus. Defaults to active so directly
+    # created / seeded users (and all rows before Stage D) can log in.
+    status: Mapped[str] = mapped_column(
+        String(15), nullable=False, default=UserStatus.ACTIVE, server_default=text("'active'")
     )
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=true()

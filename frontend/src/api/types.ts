@@ -1,12 +1,47 @@
-export type Role = 'team_leader' | 'logistics' | 'procurement' | 'admin';
+export type Role =
+  | 'team_leader'
+  | 'logistics'
+  | 'procurement'
+  | 'planner'
+  | 'manager'
+  | 'admin';
+
+export type UserStatus = 'pending' | 'active' | 'rejected';
 
 export interface User {
   id: number;
   personnel_id: string;
   full_name: string;
   role: Role;
+  status: UserStatus;
   is_active: boolean;
   created_at: string;
+}
+
+// A user as shown on the admin page, with assigned production lines.
+export interface AdminUser extends User {
+  lines: ProductionLine[];
+}
+
+export interface SignupRequest {
+  personnel_id: string;
+  full_name: string;
+  password: string;
+  role: Role;
+}
+
+export interface AdminUserCreate {
+  personnel_id: string;
+  full_name: string;
+  password: string;
+  role: Role;
+}
+
+export interface AdminUserUpdate {
+  full_name?: string;
+  role?: Role;
+  status?: UserStatus;
+  is_active?: boolean;
 }
 
 export interface TokenResponse {
