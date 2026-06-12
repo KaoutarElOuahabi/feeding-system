@@ -43,20 +43,33 @@ class Stock(Base):
     )
 
     __table_args__ = (
-        UniqueConstraint("storage_type", "storage_bin", "material_code", "hu"),
+        # Batch is part of the per-box key (migration 0006) so two batches in the
+        # same bin/HU stay distinct for FIFO. Named to match the migration.
+        UniqueConstraint(
+            "storage_type", "storage_bin", "material_code", "hu", "batch",
+            name="uq_stock_hu",
+        ),
         Index("idx_stock_material", "material_code"),
         Index("idx_stock_hu", "hu"),
     )
 
 
 class StockImportLog(Base):
+    """Audit log of file imports (LT10 stock *and* weekly plan).
+
+    One table serves both; ``import_type`` distinguishes them and ``imported_by``
+    records who ran it (null for legacy CLI runs before Stage E).
+    """
+
     __tablename__ = "stock_import_log"
 
     id: Mapped[int] = mapped_column(primary_key=True)
     source_file: Mapped[str | None] = mapped_column(String(255))
+    import_type: Mapped[str | None] = mapped_column(String(20))  # 'plan' | 'lt10'
     rows_loaded: Mapped[int | None] = mapped_column(Integer)
     status: Mapped[str | None] = mapped_column(String(20))  # OK | FAILED
     message: Mapped[str | None] = mapped_column(Text)
+    imported_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     imported_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
