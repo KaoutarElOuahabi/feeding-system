@@ -7,11 +7,13 @@ import { ComingRequests } from './pages/ComingRequests';
 import { ControlList } from './pages/ControlList';
 import { History } from './pages/History';
 import { Home } from './pages/Home';
+import { ImportPage } from './pages/ImportPage';
 import { Login } from './pages/Login';
 import { ProcurementApprovals } from './pages/ProcurementApprovals';
 import { ProductionNew } from './pages/ProductionNew';
 import { ProductionRequests } from './pages/ProductionRequests';
 import { Signup } from './pages/Signup';
+import { StockHistory } from './pages/StockHistory';
 import { WarehousePrep } from './pages/WarehousePrep';
 
 export default function App() {
@@ -82,6 +84,22 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ControlList />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/import"
+          element={
+            <ProtectedRoute allowedRoles={['planner', 'admin']}>
+              <ImportPage />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/stock-history"
+          element={
+            <ProtectedRoute allowedRoles={['planner', 'procurement', 'admin']}>
+              <StockHistory />
             </ProtectedRoute>
           }
         />

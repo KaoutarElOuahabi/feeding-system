@@ -68,6 +68,7 @@ extend-immutable-calls = [
     "fastapi.Query",
     "fastapi.Path",
     "fastapi.Security",
+    "fastapi.File",
 ]
 
 # --- pytest -----------------------------------------------------------------

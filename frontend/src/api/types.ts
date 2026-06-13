@@ -257,6 +257,50 @@ export interface ControlMaterialRow {
   flag: ControlFlag;
 }
 
+// ---- Imports (Stage E) ----
+
+export type ImportType = 'plan' | 'lt10';
+
+// Result of one successful upload.
+export interface ImportResult {
+  import_type: ImportType;
+  source_file: string;
+  status: string; // "OK"
+  rows_loaded: number;
+  message: string;
+}
+
+// One row of the import history (plan + LT10), newest first.
+export interface ImportLogRow {
+  id: number;
+  import_type: ImportType | null;
+  source_file: string | null;
+  rows_loaded: number | null;
+  status: string | null; // OK | FAILED
+  message: string | null;
+  imported_by_name: string | null;
+  imported_at: string;
+}
+
+// ---- Stock history (Stage E) ----
+
+// Per material, per week: starting − fed = remaining, vs the weekly plan.
+export interface StockHistoryRow {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  qty_planned: number; // weekly plan total (all lines/PNs)
+  qty_starting: number; // remaining + fed (back-calculated)
+  qty_fed: number; // scanned/fed this week
+  qty_remaining: number; // live stock (latest LT10 snapshot)
+  flag: 'OVER' | 'UNDER' | null; // vs plan: over = flagged, under = saved
+}
+
+export interface StockHistory {
+  week_start: string; // Monday of the covered week (YYYY-MM-DD)
+  rows: StockHistoryRow[];
+}
+
 // One processed request line for the traceability history (read-only).
 export interface HistoryItem {
   request_line_id: number;

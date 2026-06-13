@@ -18,6 +18,9 @@ export function Home() {
   if (user?.role === 'admin') {
     return <Navigate to="/admin/users" replace />;
   }
+  if (user?.role === 'planner') {
+    return <Navigate to="/import" replace />;
+  }
 
   return (
     <Paper sx={{ p: 4 }}>

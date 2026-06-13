@@ -38,7 +38,9 @@ export function homePathForRole(role: Role): string {
       return '/procurement/approvals';
     case 'admin':
       return '/admin/users';
+    case 'planner':
+      return '/import';
     default:
-      return '/'; // planner / manager: no dedicated screen yet
+      return '/'; // manager: no dedicated screen yet
   }
 }

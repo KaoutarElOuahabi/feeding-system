@@ -10,13 +10,17 @@ caller runs them inside one transaction, so a validation error leaves no partial
 """
 
 from datetime import datetime
+from typing import NoReturn
 
 import pandas as pd
-from sqlalchemy import text
+from fastapi import HTTPException, status
+from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session
 
 from app.models.stock import StockImportLog
+from app.models.users import User
+from app.schemas.imports import ImportLogRead, ImportResult
 
 # --- LT10 stock -------------------------------------------------------------
 LT10_SHEET = 0  # first sheet
@@ -35,13 +39,18 @@ EXCLUDE_STORAGE_TYPES = {"981", "985", "986", "995", "999", "TMP"}
 
 # --- Weekly plan ------------------------------------------------------------
 PLAN_SHEET = "ROH Planning"
-COL_FERT = "FERT"
+COL_FERT = "FERT"  # canonical name used internally for the finished good
+# The finished-good (FERT) column. SAP's "ROH Planning" export heads it "Material";
+# older/hand-made files use "FERT". Either is accepted and normalised to COL_FERT.
+# The raw material is always "ROH & HALB" (COL_MATERIAL) — never confuse the two.
+FERT_HEADERS = ["FERT", "Material"]
 COL_LINE = "Production line"
-COL_MATERIAL = "ROH & HALB"
+COL_MATERIAL = "ROH & HALB"  # the raw / half material (ROH & HALB)
 COL_DESCRIPTION = "Material description"
 COL_QTY_PER = "Component Quantity Needed"
 COL_UOM = "Component UoM"
-PLAN_REQUIRED_COLUMNS = [COL_FERT, COL_LINE, COL_MATERIAL, COL_DESCRIPTION, COL_QTY_PER, COL_UOM]
+# FERT is validated separately (via its aliases); these are the rest.
+PLAN_REQUIRED_COLUMNS = [COL_LINE, COL_MATERIAL, COL_DESCRIPTION, COL_QTY_PER, COL_UOM]
 SKIP_VALUES = {"0", "", "nan", "None", None}
 
 
@@ -157,7 +166,10 @@ def upsert_stock(conn: Connection, df: pd.DataFrame) -> int:
 def read_plan(filepath: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Read the ROH Planning sheet -> (daily_df, bom_df). Raises ValueError if invalid."""
     try:
-        sheets = pd.ExcelFile(filepath).sheet_names
+        # Context-managed so the file handle is released — on Windows a lingering
+        # handle would block deleting the temp upload afterwards.
+        with pd.ExcelFile(filepath) as xls:
+            sheets = xls.sheet_names
     except Exception as exc:  # noqa: BLE001
         raise ValueError(f"Could not read the Excel file: {exc}") from exc
     if PLAN_SHEET not in sheets:
@@ -165,15 +177,25 @@ def read_plan(filepath: str) -> tuple[pd.DataFrame, pd.DataFrame]:
             f"Sheet '{PLAN_SHEET}' not found. Sheets present: {', '.join(map(str, sheets))}"
         )
 
+    # Force str on every possible FERT header + the raw material so leading zeros
+    # survive (unknown keys are ignored by pandas).
     df = pd.read_excel(
-        filepath, sheet_name=PLAN_SHEET, dtype={COL_FERT: str, COL_MATERIAL: str}
+        filepath,
+        sheet_name=PLAN_SHEET,
+        dtype={**{h: str for h in FERT_HEADERS}, COL_MATERIAL: str},
     )
 
+    # The FERT column may be headed "FERT" or "Material"; normalise to COL_FERT.
+    fert_col = next((h for h in FERT_HEADERS if h in df.columns), None)
     missing = [c for c in PLAN_REQUIRED_COLUMNS if c not in df.columns]
+    if fert_col is None:
+        missing.insert(0, f"{COL_FERT} (or 'Material')")
     if missing:
         raise ValueError(
             "Plan sheet is missing expected column(s): " + ", ".join(missing)
         )
+    if fert_col != COL_FERT:
+        df = df.rename(columns={fert_col: COL_FERT})
 
     date_cols = [c for c in df.columns if isinstance(c, datetime)]
     if not date_cols:
@@ -365,3 +387,117 @@ def log_import(
             imported_by=imported_by,
         )
     )
+
+
+# ---------------------------------------------------------------------------
+# In-app upload orchestration (Stage E)
+# ---------------------------------------------------------------------------
+# These run the SAME read/clean/upsert logic as the CLI, but inside the request's
+# session so the whole import is one transaction: a validation error rolls back
+# any partial write (nothing is half-imported), and either way the attempt is
+# recorded in the audit log. A bad file surfaces as HTTP 400 with a clear message.
+def _fail(
+    db: Session, import_type: str, source_file: str, message: str, user_id: int | None
+) -> NoReturn:
+    """Roll back any partial write, log the FAILED attempt, raise HTTP 400."""
+    db.rollback()
+    log_import(
+        db,
+        import_type=import_type,
+        source_file=source_file,
+        rows_loaded=0,
+        status="FAILED",
+        message=message,
+        imported_by=user_id,
+    )
+    db.commit()
+    raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=message)
+
+
+def run_lt10_import(
+    db: Session, filepath: str, source_file: str, user_id: int | None
+) -> ImportResult:
+    """Import an LT10 stock export uploaded through the app; returns a summary."""
+    try:
+        df = read_lt10(filepath)
+        rows = upsert_stock(db.connection(), df)
+    except ValueError as exc:
+        _fail(db, "lt10", source_file, str(exc), user_id)
+
+    materials = int(df["material_code"].nunique())
+    message = f"{materials} materials, {rows} stock rows updated"
+    log_import(
+        db,
+        import_type="lt10",
+        source_file=source_file,
+        rows_loaded=rows,
+        status="OK",
+        message=message,
+        imported_by=user_id,
+    )
+    db.commit()
+    return ImportResult(
+        import_type="lt10",
+        source_file=source_file,
+        status="OK",
+        rows_loaded=rows,
+        message=message,
+    )
+
+
+def run_plan_import(
+    db: Session, filepath: str, source_file: str, user_id: int | None
+) -> ImportResult:
+    """Import a weekly plan (ROH Planning sheet) uploaded through the app."""
+    try:
+        daily_df, bom_df = read_plan(filepath)
+        summary = upsert_plan(db.connection(), daily_df, bom_df)
+    except ValueError as exc:
+        _fail(db, "plan", source_file, str(exc), user_id)
+
+    rows = summary["daily_rows"]
+    message = (
+        f"{rows} rows, week {summary['date_start']:%b %d}–{summary['date_end']:%b %d}, "
+        f"{summary['lines']} lines, {summary['materials']} materials"
+    )
+    log_import(
+        db,
+        import_type="plan",
+        source_file=source_file,
+        rows_loaded=rows,
+        status="OK",
+        message=message,
+        imported_by=user_id,
+    )
+    db.commit()
+    return ImportResult(
+        import_type="plan",
+        source_file=source_file,
+        status="OK",
+        rows_loaded=rows,
+        message=message,
+    )
+
+
+def import_history(db: Session, limit: int = 50) -> list[ImportLogRead]:
+    """Recent import attempts (plan + LT10), newest first, with who ran each."""
+    rows = db.execute(
+        select(StockImportLog, User.full_name)
+        .join(User, User.id == StockImportLog.imported_by, isouter=True)
+        # id breaks ties when several imports land in the same clock second.
+        .order_by(StockImportLog.imported_at.desc(), StockImportLog.id.desc())
+        .limit(limit)
+    ).all()
+    return [
+        ImportLogRead(
+            id=log.id,
+            import_type=log.import_type,
+            source_file=log.source_file,
+            rows_loaded=log.rows_loaded,
+            status=log.status,
+            message=log.message,
+            imported_by_name=name,
+            imported_at=log.imported_at,
+        )
+        for log, name in rows
+    ]
