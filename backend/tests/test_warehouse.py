@@ -608,3 +608,55 @@ def test_feed_history_filter_by_material(client, seed_users, catalog):
 
 def test_feed_history_forbidden_for_team_leader(client, seed_users, catalog):
     assert client.get("/warehouse/feed-history", headers=_auth(client, "5260")).status_code == 403
+
+
+# --- V1 Step 6: unplanned requests route to their own queue ------------------
+def _create_unplanned_request(client, catalog, material: str, qty: float = 1) -> int:
+    """POST a request on the catalog PN with NO plan today -> unplanned. Returns line id."""
+    body = {
+        "production_line_id": catalog["line_active_id"],
+        "part_number_id": catalog["part_number_id"],
+        "lines": [{"material_code": material, "quantity": qty}],
+    }
+    r = client.post("/requests", json=body, headers=_auth(client, "5260"))
+    assert r.status_code == 201, r.text
+    assert r.json()["is_planned"] is False
+    return r.json()["lines"][0]["id"]
+
+
+def test_queue_planned_filter_separates_unplanned(client, seed_users, catalog):
+    """planned=true hides unplanned lines; planned=false shows only them."""
+    headers = _auth(client, "9001")
+
+    # Unplanned first (no plan exists yet for the PN).
+    unplanned_rl = _create_unplanned_request(client, catalog, "M1", qty=1)
+    # Then a planned request (adds a plan for the PN today -> is_planned true).
+    planned = _create_request_as_tl(client, catalog, ["M2"], qty=1)
+    planned_rl = planned["lines"][0]["id"]
+
+    planned_q = client.get("/warehouse/queue?planned=true", headers=headers).json()
+    planned_ids = {i["request_line_id"] for i in planned_q}
+    assert planned_rl in planned_ids
+    assert unplanned_rl not in planned_ids
+    assert all(i["is_planned"] for i in planned_q)
+
+    unplanned_q = client.get("/warehouse/queue?planned=false", headers=headers).json()
+    unplanned_ids = {i["request_line_id"] for i in unplanned_q}
+    assert unplanned_rl in unplanned_ids
+    assert planned_rl not in unplanned_ids
+    assert all(not i["is_planned"] for i in unplanned_q)
+
+    # No planned filter -> both are returned (the scan workspace sees everything).
+    both = client.get("/warehouse/queue", headers=headers).json()
+    both_ids = {i["request_line_id"] for i in both}
+    assert {planned_rl, unplanned_rl} <= both_ids
+
+
+def test_history_flags_unplanned_request(client, seed_users, catalog):
+    """An unplanned request carries is_planned=false through to the history view."""
+    unplanned_rl = _create_unplanned_request(client, catalog, "M1", qty=1)
+    client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 1}, headers=_auth(client, "9001"))
+
+    hist = client.get("/warehouse/history", headers=_auth(client, "9001")).json()
+    row = next(h for h in hist if h["request_line_id"] == unplanned_rl)
+    assert row["is_planned"] is False

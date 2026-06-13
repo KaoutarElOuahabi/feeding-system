@@ -85,7 +85,12 @@ function timerColor(remainingMs: number): 'success' | 'warning' | 'error' {
   return 'success';
 }
 
-export function ComingRequests() {
+interface ComingRequestsProps {
+  // true = the planned board (default); false = the separate Unplanned view.
+  planned?: boolean;
+}
+
+export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const navigate = useNavigate();
 
   const [search, setSearch] = useState('');
@@ -108,11 +113,12 @@ export function ComingRequests() {
   });
 
   // Always pull every open line (SENT + IN_PROGRESS); line/status/search filter live.
+  // `planned` splits the planned board from the separate Unplanned view server-side.
   const boardQuery = useQuery({
-    queryKey: ['coming-requests'],
+    queryKey: ['coming-requests', planned],
     queryFn: async () => {
       const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/queue', {
-        params: { status: 'OPEN' },
+        params: { status: 'OPEN', planned },
       });
       return data;
     },
@@ -157,7 +163,7 @@ export function ComingRequests() {
     <Stack spacing={2} sx={{ p: { xs: 1, md: 2 } }}>
       <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 2 }}>
         <Typography variant="h3" fontWeight={800}>
-          Coming Requests
+          {planned ? 'Coming Requests' : 'Unplanned Requests'}
         </Typography>
         <Stack direction="row" spacing={1.5} alignItems="center">
           <Chip
@@ -247,7 +253,9 @@ export function ComingRequests() {
           <Box sx={{ py: 8, textAlign: 'center' }}>
             <Typography variant="h5" color="text.secondary">
               {allRows.length === 0
-                ? 'No open requests — all caught up.'
+                ? planned
+                  ? 'No open requests — all caught up.'
+                  : 'No unplanned requests.'
                 : 'No requests match the current filters.'}
             </Typography>
           </Box>

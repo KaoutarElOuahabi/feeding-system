@@ -253,6 +253,11 @@ export function History() {
                       <Typography variant="caption" color="text.secondary">
                         {item.part_number ?? '—'}
                       </Typography>
+                      {!item.is_planned && (
+                        <Box sx={{ mt: 0.5 }}>
+                          <Chip size="small" color="warning" variant="outlined" label="Unplanned" />
+                        </Box>
+                      )}
                     </TableCell>
                     <TableCell align="right">{item.qty_requested}</TableCell>
                     <TableCell align="right">{item.qty_fed}</TableCell>

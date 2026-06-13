@@ -32,10 +32,11 @@ router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 def get_queue(
     line_id: int | None = None,
     status: str = "OPEN",  # one of the line statuses, or "OPEN" = SENT + IN_PROGRESS
+    planned: bool | None = None,  # True = planned board, False = Unplanned view, None = both
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> list[WarehouseQueueItem]:
-    return warehouse_service.get_queue(db, line_id, status)
+    return warehouse_service.get_queue(db, line_id, status, planned)
 
 
 @router.get("/history", response_model=list[HistoryItem])

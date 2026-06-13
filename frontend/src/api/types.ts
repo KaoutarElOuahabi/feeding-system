@@ -63,6 +63,15 @@ export interface PartNumber {
   part_number: string;
   production_line_id: number;
   description: string | null;
+  planned_today: boolean; // has a daily_plan row today -> grouped under "Planned today"
+}
+
+// A part number's BOM material (no plan/stock figures) — used to build an
+// UNPLANNED request when the chosen PN isn't planned today.
+export interface BomMaterial {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
 }
 
 export interface MaterialStock {
@@ -120,6 +129,7 @@ export interface ProductionRequest {
   part_number_id: number | null;
   requested_by: number;
   note: string | null;
+  is_planned: boolean; // false = unplanned request (PN not in today's plan)
   created_at: string;
   lines: RequestLine[];
 }
@@ -156,6 +166,7 @@ export interface WarehouseQueueItem {
   requested_by_name: string; // who raised the request (traceability)
   requested_by_personnel_id: string;
   status: RequestLineStatus;
+  is_planned: boolean; // false = unplanned request (PN not in today's plan)
 }
 
 // Scan one HU box. Material/qty/bin are read from stock by HU on the backend.
@@ -340,4 +351,5 @@ export interface HistoryItem {
   time_taken_seconds: number | null; // request -> last scan; null if never fed
   result: 'ON_TIME' | 'LATE' | null;
   status: RequestLineStatus;
+  is_planned: boolean; // false = unplanned request (shown with an "Unplanned" badge)
 }

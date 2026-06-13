@@ -30,6 +30,9 @@ class WarehouseQueueItem(BaseModel):
     requested_by_name: str
     requested_by_personnel_id: str
     status: RequestLineStatus
+    # False = unplanned request (PN not in today's plan): shown only on the
+    # warehouse's Unplanned view, never the planned board/queue.
+    is_planned: bool = True
 
 
 class ScanRequest(BaseModel):
@@ -140,6 +143,7 @@ class HistoryItem(BaseModel):
     time_taken_seconds: float | None  # request -> last scan; null if never fed
     result: str | None  # "ON_TIME" | "LATE" | None
     status: RequestLineStatus
+    is_planned: bool = True  # False = unplanned request (shown with an Unplanned badge)
 
 
 class FeedHistoryRow(BaseModel):

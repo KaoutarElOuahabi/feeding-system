@@ -90,12 +90,14 @@ def get_queue(
     db: Session,
     line_id: int | None = None,
     status: str = _OPEN_FILTER,
+    planned: bool | None = None,
 ) -> list[WarehouseQueueItem]:
     """Request lines with feeding progress and current stock, filtered by status.
 
     Defaults to OPEN (SENT + IN_PROGRESS) so a line stays visible — and its
     qty_fed updates live — while the warehouse scans boxes into it. Pass a single
-    status (e.g. DONE) for history.
+    status (e.g. DONE) for history. ``planned`` filters by Request.is_planned:
+    True = the planned board/queue, False = the Unplanned view, None = both.
     """
     statuses = _statuses_for_filter(status)
     stock_summary = (
@@ -151,6 +153,7 @@ def get_queue(
             User.full_name.label("requested_by_name"),
             User.personnel_id.label("requested_by_personnel_id"),
             RequestLine.status.label("status"),
+            Request.is_planned.label("is_planned"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .join(ProductionLine, ProductionLine.id == Request.production_line_id)
@@ -177,6 +180,8 @@ def get_queue(
     )
     if line_id is not None:
         stmt = stmt.where(Request.production_line_id == line_id)
+    if planned is not None:
+        stmt = stmt.where(Request.is_planned.is_(planned))
 
     rows = db.execute(stmt).all()
     return [
@@ -201,6 +206,7 @@ def get_queue(
             requested_by_name=row.requested_by_name,
             requested_by_personnel_id=row.requested_by_personnel_id,
             status=row.status,
+            is_planned=row.is_planned,
         )
         for row in rows
     ]
@@ -842,6 +848,7 @@ def get_history(
             User.personnel_id.label("requested_by_personnel_id"),
             Request.created_at.label("requested_at"),
             RequestLine.status.label("status"),
+            Request.is_planned.label("is_planned"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .join(ProductionLine, ProductionLine.id == Request.production_line_id)
@@ -915,6 +922,7 @@ def get_history(
                 time_taken_seconds=taken,
                 result=verdict,
                 status=r.status,
+                is_planned=r.is_planned,
             )
         )
     return items

@@ -25,6 +25,7 @@ import {
   FormControl,
   IconButton,
   InputLabel,
+  ListSubheader,
   MenuItem,
   Paper,
   Select,
@@ -48,6 +49,7 @@ import axios from 'axios';
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type {
+  BomMaterial,
   PartMaterialPlan,
   PartNumber,
   ProcurementRequest,
@@ -56,6 +58,25 @@ import type {
   ProductionRequest,
   RequestCreate,
 } from '../api/types';
+
+// An unplanned PN has no weekly plan, so the team leader picks straight from the
+// BOM with no quantity limit. We adapt each BOM material to the PartMaterialPlan
+// shape the material cards already render, with an effectively-unlimited weekly
+// remaining (the over-feed guard still applies later, on the warehouse side).
+const UNPLANNED_REMAINING = Number.MAX_SAFE_INTEGER;
+
+function bomAsPlan(m: BomMaterial): PartMaterialPlan {
+  return {
+    material_code: m.material_code,
+    description: m.description,
+    uom: m.uom,
+    qty_planned_today: 0,
+    qty_weekly_total: 0,
+    qty_weekly_used: 0,
+    qty_weekly_fed: 0,
+    qty_weekly_remaining: UNPLANNED_REMAINING,
+  };
+}
 
 const DROPPABLE_ID = 'request-materials';
 
@@ -224,9 +245,17 @@ export function ProductionNew() {
     },
   });
 
+  // The selected PN, and whether it's unplanned (not in today's plan). Unplanned
+  // PNs load their materials from the BOM instead of the weekly-plan endpoint.
+  const selectedPart = useMemo(
+    () => (partsQuery.data ?? []).find((p) => p.id === partId),
+    [partsQuery.data, partId],
+  );
+  const isUnplanned = selectedPart ? !selectedPart.planned_today : false;
+
   const materialsQuery = useQuery({
     queryKey: ['pn-materials', partId],
-    enabled: partId !== '',
+    enabled: partId !== '' && selectedPart !== undefined && !isUnplanned,
     queryFn: async () => {
       const { data } = await apiClient.get<PartMaterialPlan[]>(
         `/part-numbers/${partId}/materials`,
@@ -234,6 +263,27 @@ export function ProductionNew() {
       return data;
     },
   });
+
+  const bomMaterialsQuery = useQuery({
+    queryKey: ['pn-bom-materials', partId],
+    enabled: partId !== '' && isUnplanned,
+    queryFn: async () => {
+      const { data } = await apiClient.get<BomMaterial[]>(
+        `/part-numbers/${partId}/bom-materials`,
+      );
+      return data;
+    },
+  });
+
+  // The active source for the materials panel — same PartMaterialPlan shape either way.
+  const activeMaterialsQuery = isUnplanned ? bomMaterialsQuery : materialsQuery;
+  const displayMaterials: PartMaterialPlan[] = useMemo(
+    () =>
+      isUnplanned
+        ? (bomMaterialsQuery.data ?? []).map(bomAsPlan)
+        : (materialsQuery.data ?? []),
+    [isUnplanned, bomMaterialsQuery.data, materialsQuery.data],
+  );
 
   // The team leader's own requests — used only to warn (softly) when re-sending the
   // same part number on the same day. Re-sending is allowed (new separate request).
@@ -356,7 +406,7 @@ export function ProductionNew() {
   }
 
   function feedAll() {
-    for (const material of materialsQuery.data ?? []) {
+    for (const material of displayMaterials) {
       if (material.qty_weekly_remaining > 0) addMaterial(material);
     }
   }
@@ -385,10 +435,10 @@ export function ProductionNew() {
 
   const feedableCount = useMemo(
     () =>
-      (materialsQuery.data ?? []).filter(
+      displayMaterials.filter(
         (m) => m.qty_weekly_remaining > 0 && !selectedCodes.has(m.material_code),
       ).length,
-    [materialsQuery.data, selectedCodes],
+    [displayMaterials, selectedCodes],
   );
 
   const hasInvalidQuantity = selected.some((s) => quantityError(s.quantity) !== null);
@@ -468,12 +518,41 @@ export function ProductionNew() {
                 value={partId === '' ? ('' as unknown as number) : partId}
                 onChange={handlePartChange}
               >
-                {partsQuery.data?.map((part) => (
-                  <MenuItem key={part.id} value={part.id}>
-                    {part.part_number}
-                    {part.description ? ` — ${part.description}` : ''}
-                  </MenuItem>
-                ))}
+                {/* Planned PNs first (green), then unplanned from the BOM (grey). */}
+                {(partsQuery.data ?? []).filter((p) => p.planned_today).length > 0 && (
+                  <ListSubheader>Planned today</ListSubheader>
+                )}
+                {(partsQuery.data ?? [])
+                  .filter((p) => p.planned_today)
+                  .map((part) => (
+                    <MenuItem key={part.id} value={part.id}>
+                      <Chip
+                        size="small"
+                        color="success"
+                        label="Planned"
+                        sx={{ mr: 1, height: 20 }}
+                      />
+                      {part.part_number}
+                      {part.description ? ` — ${part.description}` : ''}
+                    </MenuItem>
+                  ))}
+                {(partsQuery.data ?? []).filter((p) => !p.planned_today).length > 0 && (
+                  <ListSubheader>Not in today's plan</ListSubheader>
+                )}
+                {(partsQuery.data ?? [])
+                  .filter((p) => !p.planned_today)
+                  .map((part) => (
+                    <MenuItem key={part.id} value={part.id}>
+                      <Chip
+                        size="small"
+                        variant="outlined"
+                        label="Unplanned"
+                        sx={{ mr: 1, height: 20 }}
+                      />
+                      {part.part_number}
+                      {part.description ? ` — ${part.description}` : ''}
+                    </MenuItem>
+                  ))}
               </Select>
             </FormControl>
           </Stack>
@@ -518,21 +597,28 @@ export function ProductionNew() {
             </Box>
             <Divider sx={{ mb: 2 }} />
 
+            {isUnplanned && partId !== '' && (
+              <Alert severity="info" sx={{ mb: 2 }}>
+                This part number isn't in today's plan. Pick the materials you need from its
+                BOM and send — it goes to the warehouse's <strong>Unplanned</strong> queue.
+              </Alert>
+            )}
+
             {partId === '' ? (
               <Typography color="text.secondary" variant="body2">
                 Select a part number to see its materials.
               </Typography>
-            ) : materialsQuery.isLoading ? (
+            ) : activeMaterialsQuery.isLoading ? (
               <Box sx={{ display: 'flex', justifyContent: 'center', py: 4 }}>
                 <CircularProgress />
               </Box>
-            ) : materialsQuery.isError ? (
+            ) : activeMaterialsQuery.isError ? (
               <Alert severity="error">
-                {apiErrorMessage(materialsQuery.error, 'Failed to load materials.')}
+                {apiErrorMessage(activeMaterialsQuery.error, 'Failed to load materials.')}
               </Alert>
-            ) : materialsQuery.data && materialsQuery.data.length > 0 ? (
+            ) : displayMaterials.length > 0 ? (
               <Stack spacing={1}>
-                {materialsQuery.data.map((material) => (
+                {displayMaterials.map((material) => (
                   <AvailableMaterialCard
                     key={material.material_code}
                     material={material}
@@ -545,7 +631,9 @@ export function ProductionNew() {
               </Stack>
             ) : (
               <Typography color="text.secondary" variant="body2">
-                No materials planned for this part number this week.
+                {isUnplanned
+                  ? 'This part number has no materials in its BOM.'
+                  : 'No materials planned for this part number this week.'}
               </Typography>
             )}
           </Paper>

@@ -1,14 +1,16 @@
 """Part numbers for a production line, and a PN's materials with weekly plan (read)."""
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.security import get_current_user
-from app.models.master_data import PartNumber
+from app.models.master_data import Bom, DailyPlan, Material, PartNumber
 from app.models.users import User
-from app.schemas.catalog import PartMaterialPlanRead, PartNumberRead
+from app.schemas.catalog import BomMaterialRead, PartMaterialPlanRead, PartNumberRead
 from app.services import planning
 from app.services.scoping import assigned_line_ids
 
@@ -20,14 +22,75 @@ def list_part_numbers(
     line_id: int = Query(..., description="Production line id"),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-) -> list[PartNumber]:
-    return list(
+) -> list[PartNumberRead]:
+    """The line's part numbers, each flagged whether it's planned for today.
+
+    ``planned_today`` lets the New Request screen split PNs into "Planned today"
+    and "Not in today's plan" groups.
+    """
+    parts = list(
         db.scalars(
             select(PartNumber)
             .where(PartNumber.production_line_id == line_id)
             .order_by(PartNumber.part_number)
         ).all()
     )
+    today = datetime.now(UTC).date()
+    planned_pn_ids = set(
+        db.scalars(
+            select(DailyPlan.part_number_id)
+            .where(
+                DailyPlan.production_line_id == line_id,
+                DailyPlan.plan_date == today,
+            )
+            .distinct()
+        ).all()
+    )
+    return [
+        PartNumberRead(
+            id=p.id,
+            part_number=p.part_number,
+            production_line_id=p.production_line_id,
+            description=p.description,
+            planned_today=p.id in planned_pn_ids,
+        )
+        for p in parts
+    ]
+
+
+@router.get(
+    "/part-numbers/{part_number_id}/bom-materials",
+    response_model=list[BomMaterialRead],
+)
+def list_part_number_bom_materials(
+    part_number_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[BomMaterialRead]:
+    """The PN's full BOM materials, for building an UNPLANNED request.
+
+    No plan/stock figures — used when the chosen PN isn't planned today, so the
+    team leader picks straight from the BOM.
+    """
+    part = db.get(PartNumber, part_number_id)
+    if part is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Part number not found")
+    if current_user.role == "team_leader":
+        if part.production_line_id not in assigned_line_ids(db, current_user.id):
+            raise HTTPException(
+                status.HTTP_403_FORBIDDEN, "This part number is not on one of your lines"
+            )
+
+    rows = db.execute(
+        select(Bom.material_code, Material.description, Material.uom)
+        .outerjoin(Material, Material.material_code == Bom.material_code)
+        .where(Bom.part_number_id == part_number_id)
+        .order_by(Bom.material_code)
+    ).all()
+    return [
+        BomMaterialRead(material_code=code, description=desc, uom=uom)
+        for code, desc, uom in rows
+    ]
 
 
 @router.get(

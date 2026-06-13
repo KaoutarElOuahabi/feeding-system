@@ -27,6 +27,26 @@ def _utcnow_naive() -> datetime:
     return datetime.now(UTC).replace(tzinfo=None)
 
 
+def _pn_planned_today(db: Session, line_id: int, part_number_id: int) -> bool:
+    """True if this part number has a daily_plan entry for today on this line.
+
+    Drives ``Request.is_planned``: a PN with no plan today is an unplanned request.
+    """
+    today = datetime.now(UTC).date()
+    return (
+        db.scalar(
+            select(DailyPlan.id)
+            .where(
+                DailyPlan.production_line_id == line_id,
+                DailyPlan.part_number_id == part_number_id,
+                DailyPlan.plan_date == today,
+            )
+            .limit(1)
+        )
+        is not None
+    )
+
+
 def _enforce_weekly_limits(
     remaining: dict[str, float], lines: list[RequestLineCreate]
 ) -> None:
@@ -118,6 +138,7 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
     if line is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Production line not found")
 
+    is_planned = True
     if payload.part_number_id is not None:
         # Stage A path: line -> part number -> materials, gated per (PN, material).
         part = db.get(PartNumber, payload.part_number_id)
@@ -148,12 +169,18 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
                 f"Materials not in this part number's BOM: {', '.join(invalid)}",
             )
 
-        # Weekly gate, per (PN, material): a material may be requested beyond
-        # today's plan as long as the week still has quantity; blocked once its
-        # weekly remaining hits 0 (frozen / not-planned-this-week) OR the
-        # requested quantity would exceed what the week still allows.
-        remaining = planning.weekly_remaining_by_pn_material(db, part.id)
-        _enforce_weekly_limits(remaining, payload.lines)
+        # Unplanned PN = no daily_plan entry for today on this line. Such requests
+        # are deliberately outside the plan, so the weekly limit (which is 0 for an
+        # unplanned PN) does NOT apply — they load from the BOM and feed normally,
+        # just routed to the warehouse's separate Unplanned view.
+        is_planned = _pn_planned_today(db, payload.production_line_id, part.id)
+        if is_planned:
+            # Weekly gate, per (PN, material): a material may be requested beyond
+            # today's plan as long as the week still has quantity; blocked once its
+            # weekly remaining hits 0 (frozen / not-planned-this-week) OR the
+            # requested quantity would exceed what the week still allows.
+            remaining = planning.weekly_remaining_by_pn_material(db, part.id)
+            _enforce_weekly_limits(remaining, payload.lines)
     else:
         # Current path: requests are gated by this week's remaining quantity,
         # not a daily limit. A material may be requested beyond today's plan as
@@ -170,6 +197,7 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         part_number_id=payload.part_number_id,
         requested_by=user.id,
         note=payload.note,
+        is_planned=is_planned,
     )
     for ln in payload.lines:
         request.lines.append(

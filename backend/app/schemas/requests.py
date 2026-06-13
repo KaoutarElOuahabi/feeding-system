@@ -44,5 +44,6 @@ class RequestRead(BaseModel):
     part_number_id: int | None
     requested_by: int
     note: str | None
+    is_planned: bool  # False = unplanned request (PN not in today's plan)
     created_at: datetime
     lines: list[RequestLineRead]

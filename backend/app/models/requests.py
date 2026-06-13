@@ -52,6 +52,12 @@ class Request(Base):
         DateTime, nullable=False, server_default=func.now()
     )
     note: Mapped[str | None] = mapped_column(Text)
+    # False when the chosen part number had no daily_plan entry for today on its
+    # line: an "unplanned" request. It still feeds normally but is routed to the
+    # warehouse's separate Unplanned view, never the planned board/queue.
+    is_planned: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=text("1")
+    )
 
     lines: Mapped[list["RequestLine"]] = relationship(
         back_populates="request",

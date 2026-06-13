@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from app.core.dates import week_start
 from app.models.master_data import DailyPlan
+from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
@@ -199,17 +200,49 @@ def test_create_request_blocks_when_weekly_reached(client, seed_users, catalog):
     assert "Weekly quantity reached" in second.json()["detail"]
 
 
-def test_create_request_pn_blocks_when_weekly_zero(client, seed_users, catalog):
-    """A BOM material with no plan this week has 0 weekly remaining -> blocked."""
-    # No _ensure_pn_plan: M1 is in the BOM but not planned this week.
+def test_create_request_unplanned_pn_succeeds(client, seed_users, catalog):
+    """V1 Step 6: a PN with no plan today is an UNPLANNED request — it sends
+    (materials from the BOM), bypasses the weekly gate, and is flagged is_planned=false."""
+    # No _ensure_pn_plan: PN-1 has a BOM (M1) but is not planned today.
     body = {
         "production_line_id": catalog["line_active_id"],
         "part_number_id": catalog["part_number_id"],
         "lines": [{"material_code": "M1", "quantity": 1}],
     }
     r = client.post("/requests", json=body, headers=_auth(client))
-    assert r.status_code == 400
-    assert "Weekly quantity reached" in r.json()["detail"]
+    assert r.status_code == 201, r.text
+    assert r.json()["is_planned"] is False
+
+
+def test_create_request_planned_pn_is_flagged_and_gated(client, seed_users, catalog):
+    """A PN planned today sends as is_planned=true and still obeys the weekly gate."""
+    _ensure_pn_plan(catalog, materials=("M1",), qty=10)  # weekly total 10
+
+    # Within the week -> 201 and flagged planned.
+    ok = client.post(
+        "/requests",
+        json={
+            "production_line_id": catalog["line_active_id"],
+            "part_number_id": catalog["part_number_id"],
+            "lines": [{"material_code": "M1", "quantity": 4}],
+        },
+        headers=_auth(client),
+    )
+    assert ok.status_code == 201, ok.text
+    assert ok.json()["is_planned"] is True
+
+    # Over the week's remaining -> still blocked for a planned PN.
+    over = client.post(
+        "/requests",
+        json={
+            "production_line_id": catalog["line_active_id"],
+            "part_number_id": catalog["part_number_id"],
+            "lines": [{"material_code": "M1", "quantity": 999}],
+        },
+        headers=_auth(client),
+    )
+    assert over.status_code == 400
+    assert "exceeds what's available this week" in over.json()["detail"]
 
 
 def test_create_request_pn_resend_creates_separate_request(client, seed_users, catalog):
@@ -345,3 +378,36 @@ def test_cannot_modify_another_users_line(client, seed_users, catalog, make_user
 def test_patch_missing_line_returns_404(client, seed_users):
     r = client.patch("/request-lines/999999/cancel", headers=_auth(client))
     assert r.status_code == 404
+
+
+# --- V1 Step 6: planned/unplanned PN grouping + BOM materials ----------------
+def test_part_numbers_planned_today_flag(client, seed_users, catalog):
+    """Each PN is flagged planned_today; flips on once a plan exists for today."""
+    line = catalog["line_active_id"]
+    before = client.get(f"/part-numbers?line_id={line}", headers=_auth(client)).json()
+    assert before and all(p["planned_today"] is False for p in before)
+
+    _ensure_pn_plan(catalog, materials=("M1",))
+    after = client.get(f"/part-numbers?line_id={line}", headers=_auth(client)).json()
+    pn = next(p for p in after if p["id"] == catalog["part_number_id"])
+    assert pn["planned_today"] is True
+
+
+def _assign_line(personnel_id: str, line_id: int) -> None:
+    db = _TestingSession()
+    try:
+        uid = db.scalar(select(User.id).where(User.personnel_id == personnel_id))
+        db.add(UserLine(user_id=uid, line_id=line_id))
+        db.commit()
+    finally:
+        db.close()
+
+
+def test_bom_materials_endpoint_returns_full_bom(client, seed_users, catalog):
+    """The BOM-materials endpoint lists every material in the PN's BOM (no plan needed)."""
+    _assign_line("5260", catalog["line_active_id"])  # TL is on this line in the real flow
+    r = client.get(
+        f"/part-numbers/{catalog['part_number_id']}/bom-materials", headers=_auth(client)
+    )
+    assert r.status_code == 200, r.text
+    assert {m["material_code"] for m in r.json()} == {"M1", "M2"}

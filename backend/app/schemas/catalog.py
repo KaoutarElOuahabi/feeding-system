@@ -20,6 +20,22 @@ class PartNumberRead(BaseModel):
     part_number: str
     production_line_id: int
     description: str | None
+    # True if this PN has a daily_plan entry for today on its line. The New Request
+    # screen groups PNs into "Planned today" vs "Not in today's plan"; picking an
+    # unplanned one sends an unplanned request (materials still load from the BOM).
+    planned_today: bool = False
+
+
+class BomMaterialRead(BaseModel):
+    """A part number's BOM material (no plan / no stock figures).
+
+    Used for an UNPLANNED part number, where there are no weekly plan numbers to
+    show — the team leader just adds the materials they need from the BOM.
+    """
+
+    material_code: str
+    description: str | None
+    uom: str | None
 
 
 class MaterialStockRead(BaseModel):

@@ -51,7 +51,15 @@ export default function App() {
           path="/board"
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
-              <ComingRequests />
+              <ComingRequests planned />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/unplanned"
+          element={
+            <ProtectedRoute allowedRoles={['logistics']}>
+              <ComingRequests planned={false} />
             </ProtectedRoute>
           }
         />
