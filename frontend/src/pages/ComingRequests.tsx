@@ -304,9 +304,32 @@ export function ComingRequests() {
                         </Typography>
                       </TableCell>
                       <TableCell align="right">
-                        <Typography sx={{ fontSize: '1.35rem', fontWeight: 700 }}>
-                          {item.qty_requested}
-                        </Typography>
+                        {(() => {
+                          const overPlan =
+                            item.qty_weekly_total != null &&
+                            item.qty_requested > item.qty_weekly_total;
+                          return (
+                            <>
+                              <Typography
+                                sx={{ fontSize: '1.35rem', fontWeight: 700 }}
+                                color={overPlan ? 'error.main' : 'text.primary'}
+                              >
+                                {item.qty_requested}
+                              </Typography>
+                              {(item.qty_planned_today != null ||
+                                item.qty_weekly_total != null) && (
+                                <Typography
+                                  sx={{ fontSize: '0.95rem' }}
+                                  color={overPlan ? 'error.main' : 'text.secondary'}
+                                >
+                                  plan today {item.qty_planned_today ?? '—'} · week{' '}
+                                  {item.qty_weekly_total ?? '—'}
+                                  {overPlan ? ' ⚠' : ''}
+                                </Typography>
+                              )}
+                            </>
+                          );
+                        })()}
                       </TableCell>
                       <TableCell>
                         <Typography sx={{ fontSize: '1.15rem' }}>

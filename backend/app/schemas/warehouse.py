@@ -20,6 +20,11 @@ class WarehouseQueueItem(BaseModel):
     qty_requested: float
     qty_fed: float
     qty_in_stock: float
+    # Plan context for this material on this line/PN, so the warehouse can spot an
+    # abnormal request (e.g. 100,000 against a weekly plan of 9,000) before feeding.
+    # Null when the request isn't tied to a part number with a plan.
+    qty_planned_today: float | None
+    qty_weekly_total: float | None
     requested_at: datetime
     # Who raised the request — for traceability and warehouse coordination.
     requested_by_name: str

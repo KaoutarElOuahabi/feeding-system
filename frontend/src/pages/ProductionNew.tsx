@@ -65,17 +65,7 @@ interface SelectedMaterial {
   material_code: string;
   description: string | null;
   uom: string | null;
-  qty_planned_today: number;
-  qty_weekly_remaining: number;
   quantity: string; // kept as string so the input can be edited freely
-}
-
-/** Default request quantity when a material is added: today's plan if any, else
- * whatever the week still allows. */
-function defaultQuantity(material: PartMaterialPlan): string {
-  if (material.qty_planned_today > 0) return String(material.qty_planned_today);
-  if (material.qty_weekly_remaining > 0) return String(material.qty_weekly_remaining);
-  return '';
 }
 
 /** True if an ISO timestamp (naive UTC from the backend) falls on today. */
@@ -119,7 +109,6 @@ function AvailableMaterialCard({
     data: { material },
     disabled,
   });
-  const uom = material.uom ?? '';
 
   return (
     <Paper
@@ -154,15 +143,8 @@ function AvailableMaterialCard({
         <Typography variant="caption" color="text.secondary" noWrap display="block">
           {material.description ?? '—'}
         </Typography>
-        <Typography variant="caption" color="text.secondary" display="block">
-          Planned today: {material.qty_planned_today} {uom}
-        </Typography>
-        {/* Weekly status — stays visible after sending so the team leader always
-            knows where the week stands for each material. */}
-        <Typography variant="caption" color="text.secondary" display="block">
-          Requested this week: {material.qty_weekly_used} {uom} · Fed:{' '}
-          {material.qty_weekly_fed} {uom} · Remaining: {material.qty_weekly_remaining} {uom}
-        </Typography>
+        {/* V1: the team leader does NOT see weekly/stock/planned quantities — they
+            type the exact qty they need. Only the warehouse sees quantities. */}
       </Box>
       {limitReached ? (
         <Stack spacing={0.5} alignItems="flex-end">
@@ -367,9 +349,7 @@ export function ProductionNew() {
               material_code: material.material_code,
               description: material.description,
               uom: material.uom,
-              qty_planned_today: material.qty_planned_today,
-              qty_weekly_remaining: material.qty_weekly_remaining,
-              quantity: defaultQuantity(material),
+              quantity: '', // team leader types the exact qty they need
             },
           ],
     );
@@ -456,7 +436,7 @@ export function ProductionNew() {
           </Typography>
           <Typography color="text.secondary">
             Pick a line and a running part number, add the materials you need (drag, “+”, or “Feed
-            all”), adjust quantities, and send.
+            all”), type the quantity you need for each, and send.
           </Typography>
         </Box>
 
@@ -604,11 +584,6 @@ export function ProductionNew() {
               <Stack spacing={1.5}>
                 {selected.map((item) => {
                   const error = quantityError(item.quantity);
-                  const exceedsToday =
-                    error === null &&
-                    item.quantity.trim() !== '' &&
-                    Number(item.quantity) > item.qty_planned_today;
-                  const uom = item.uom ?? '';
                   return (
                     <Paper key={item.material_code} variant="outlined" sx={{ p: 1.5 }}>
                       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
@@ -624,10 +599,6 @@ export function ProductionNew() {
                           >
                             {item.description ?? '—'}
                           </Typography>
-                          <Typography variant="caption" color="text.secondary" display="block">
-                            Planned today: {item.qty_planned_today} {uom} · Week remaining:{' '}
-                            {item.qty_weekly_remaining} {uom}
-                          </Typography>
                         </Box>
                         <TextField
                           label="Qty"
@@ -636,12 +607,7 @@ export function ProductionNew() {
                           value={item.quantity}
                           onChange={(e) => updateQuantity(item.material_code, e.target.value)}
                           error={error !== null}
-                          helperText={error ?? (exceedsToday ? "Exceeding today's plan" : ' ')}
-                          FormHelperTextProps={
-                            exceedsToday && error === null
-                              ? { sx: { color: 'warning.main' } }
-                              : undefined
-                          }
+                          helperText={error ?? ' '}
                           inputProps={{ min: 0, step: 'any' }}
                           sx={{ width: 120 }}
                         />

@@ -461,7 +461,36 @@ export function WarehousePrep() {
                             {item.part_number ?? '—'}
                           </Typography>
                         </TableCell>
-                        <TableCell align="right">{item.qty_requested}</TableCell>
+                        <TableCell align="right">
+                          {(() => {
+                            const overPlan =
+                              item.qty_weekly_total != null &&
+                              item.qty_requested > item.qty_weekly_total;
+                            return (
+                              <>
+                                <Typography
+                                  variant="body2"
+                                  fontWeight={600}
+                                  color={overPlan ? 'error.main' : 'text.primary'}
+                                >
+                                  {item.qty_requested}
+                                </Typography>
+                                {(item.qty_planned_today != null ||
+                                  item.qty_weekly_total != null) && (
+                                  <Typography
+                                    variant="caption"
+                                    display="block"
+                                    color={overPlan ? 'error.main' : 'text.secondary'}
+                                  >
+                                    plan today {item.qty_planned_today ?? '—'} · week{' '}
+                                    {item.qty_weekly_total ?? '—'}
+                                    {overPlan ? ' ⚠' : ''}
+                                  </Typography>
+                                )}
+                              </>
+                            );
+                          })()}
+                        </TableCell>
                         <TableCell sx={{ minWidth: 140 }}>
                           <Typography variant="body2">
                             {item.qty_fed} / {item.qty_requested}

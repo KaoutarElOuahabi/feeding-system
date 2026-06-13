@@ -3,8 +3,9 @@
 Reuses the `catalog` fixture: part PN-1 has BOM materials M1 (qty 2) and M2 (qty 3).
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, timedelta
 
+from app.core.dates import week_start
 from app.models.master_data import DailyPlan
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -16,13 +17,15 @@ def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token(client, personnel_id)}"}
 
 
-def _add_daily_plan(line_id: int, material_code: str, qty: float = 100) -> None:
+def _add_daily_plan(
+    line_id: int, material_code: str, qty: float = 100, plan_date: date | None = None
+) -> None:
     """Line-level plan row (no part number) for the legacy line path."""
     db = _TestingSession()
     try:
         db.add(
             DailyPlan(
-                plan_date=datetime.now(UTC).date(),
+                plan_date=plan_date or datetime.now(UTC).date(),
                 production_line_id=line_id,
                 material_code=material_code,
                 qty_needed_today=qty,
@@ -143,14 +146,34 @@ def test_create_request_without_pn_rejects_unplanned_material(client, seed_users
 
 
 def test_create_request_allows_exceeding_todays_plan(client, seed_users, catalog):
-    """A request may exceed today's plan as long as the week still has quantity."""
+    """A request may exceed today's plan as long as it stays within the week's total."""
+    line_id = catalog["line_active_id"]
+    today = datetime.now(UTC).date()
+    ws = week_start(today)
+    other_day = ws if today != ws else ws + timedelta(days=1)
+    _add_daily_plan(line_id, "M1", qty=10)  # today's plan = 10
+    _add_daily_plan(line_id, "M1", qty=40, plan_date=other_day)  # weekly total = 50
+
+    # 50 exceeds today's plan of 10 but is within the week's total of 50 -> allowed.
+    body = {"production_line_id": line_id, "lines": [{"material_code": "M1", "quantity": 50}]}
+    r = client.post("/requests", json=body, headers=_auth(client))
+    assert r.status_code == 201, r.text
+    assert r.json()["lines"][0]["quantity"] == 50.0
+
+
+def test_create_request_blocks_when_quantity_exceeds_weekly(client, seed_users, catalog):
+    """A quantity larger than the weekly remaining is rejected (server-side guard).
+
+    Guards the team-leader screen that no longer shows weekly numbers: the system
+    still enforces them, so an impossible quantity can't be sent.
+    """
     line_id = catalog["line_active_id"]
     _add_daily_plan(line_id, "M1", qty=10)  # weekly total 10, nothing used yet
 
     body = {"production_line_id": line_id, "lines": [{"material_code": "M1", "quantity": 50}]}
     r = client.post("/requests", json=body, headers=_auth(client))
-    assert r.status_code == 201, r.text
-    assert r.json()["lines"][0]["quantity"] == 50.0
+    assert r.status_code == 400
+    assert "exceeds what's available this week" in r.json()["detail"]
 
 
 def test_create_request_blocks_when_weekly_reached(client, seed_users, catalog):

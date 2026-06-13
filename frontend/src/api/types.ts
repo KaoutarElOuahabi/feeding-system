@@ -149,6 +149,9 @@ export interface WarehouseQueueItem {
   qty_requested: number;
   qty_fed: number; // fed so far (sum of non-voided scans)
   qty_in_stock: number;
+  // Plan context for this material+line+PN, to flag abnormal requests before feeding.
+  qty_planned_today: number | null;
+  qty_weekly_total: number | null;
   requested_at: string;
   requested_by_name: string; // who raised the request (traceability)
   requested_by_personnel_id: string;

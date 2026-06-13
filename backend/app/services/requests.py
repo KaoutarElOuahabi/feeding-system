@@ -3,6 +3,7 @@
 Kept database-agnostic: ORM models and SQLAlchemy Core only, no raw SQL.
 """
 
+from collections import defaultdict
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -14,13 +15,52 @@ from app.core.dates import plan_week_range, request_week_range
 from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
-from app.schemas.requests import RequestCreate
+from app.schemas.requests import RequestCreate, RequestLineCreate
 from app.services import planning
+
+# Tolerance so floating-point rounding never rejects an exactly-on-limit quantity.
+_QTY_EPSILON = 1e-9
 
 
 def _utcnow_naive() -> datetime:
     # Store naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _enforce_weekly_limits(
+    remaining: dict[str, float], lines: list[RequestLineCreate]
+) -> None:
+    """Reject a request that the week can't satisfy.
+
+    The team leader no longer SEES weekly/stock numbers, but the system still
+    enforces them so an impossible quantity (e.g. 100,000) can't be sent. Two
+    failure modes, both actionable 400s:
+      * a material whose week is fully used (remaining <= 0) — nothing left;
+      * a material requested for more than its weekly remaining — lower the qty.
+    Quantities are summed per material so several lines for the same material
+    can't each slip under the limit while their total blows past it.
+    """
+    requested: dict[str, float] = defaultdict(float)
+    for ln in lines:
+        requested[ln.material_code] += float(ln.quantity)
+
+    reached = sorted(code for code in requested if remaining.get(code, 0.0) <= 0)
+    if reached:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"Weekly quantity reached: {', '.join(reached)}",
+        )
+    exceeded = sorted(
+        code
+        for code, qty in requested.items()
+        if qty > remaining.get(code, 0.0) + _QTY_EPSILON
+    )
+    if exceeded:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This quantity exceeds what's available this week for: "
+            f"{', '.join(exceeded)}. Please lower the quantity and try again.",
+        )
 
 
 def _weekly_remaining_by_material(
@@ -109,33 +149,21 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
             )
 
         # Weekly gate, per (PN, material): a material may be requested beyond
-        # today's plan as long as the week still has quantity; blocked only once
-        # its weekly remaining hits 0 (covers frozen and not-planned-this-week).
+        # today's plan as long as the week still has quantity; blocked once its
+        # weekly remaining hits 0 (frozen / not-planned-this-week) OR the
+        # requested quantity would exceed what the week still allows.
         remaining = planning.weekly_remaining_by_pn_material(db, part.id)
-        blocked = sorted(
-            {ln.material_code for ln in payload.lines if remaining.get(ln.material_code, 0.0) <= 0}
-        )
-        if blocked:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                f"Weekly quantity reached: {', '.join(blocked)}",
-            )
+        _enforce_weekly_limits(remaining, payload.lines)
     else:
         # Current path: requests are gated by this week's remaining quantity,
         # not a daily limit. A material may be requested beyond today's plan as
         # long as the week still has quantity left; it's blocked only once the
-        # week is fully used (remaining = 0). Materials not planned this week
-        # have no remaining quantity and are rejected the same way.
+        # week is fully used (remaining = 0), or the requested quantity exceeds
+        # what the week still allows. Materials not planned this week have no
+        # remaining quantity and are rejected the same way.
         today = datetime.now(UTC).date()
         remaining = _weekly_remaining_by_material(db, payload.production_line_id, today)
-        blocked = sorted(
-            {ln.material_code for ln in payload.lines if remaining.get(ln.material_code, 0.0) <= 0}
-        )
-        if blocked:
-            raise HTTPException(
-                status.HTTP_400_BAD_REQUEST,
-                f"Weekly quantity reached: {', '.join(blocked)}",
-            )
+        _enforce_weekly_limits(remaining, payload.lines)
 
     request = Request(
         production_line_id=payload.production_line_id,

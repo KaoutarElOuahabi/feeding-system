@@ -1,5 +1,77 @@
 # Feeding System — Master Plan & Build Guide
 
+## ⭐ FIRST DEPLOYMENT (V1) — current focus, build in these small ordered steps
+
+Manager's guidance: smaller steps, deploy a simple controlled version first, then scale.
+MOST of this is already built across Stages A–E — V1 is mostly ADJUSTING the existing app,
+not rebuilding. Each step: Claude Code builds → user tests in browser → commit → next step.
+
+V1 mirrors daily reality: team leader requests what's needed, warehouse feeds it, a timer
+keeps it honest, and unplanned material (machine down → Plan B) goes through procurement —
+all traceable, feeding ONLY what's truly needed.
+
+### Confirmed V1 rules
+- **Team leader does NOT see weekly/stock quantities.** They type the exact qty they need
+  (they can see their WIP at the line). Only the warehouse sees stock/quantities while feeding.
+- **My requests shows requested vs fed side by side.** If fed < requested, that reflects
+  reality (leftover stock, over-feed guard). TL needs more → asks again (normal) until the
+  weekly limit stops them.
+- **Day overage is fine** (like reserving a bit more); **full weekly limit STOPS the request**
+  → then the "request more from procurement" button appears.
+- **Two separate flows, never mixed:** Planned (page 1) and Plan B (page 2, unplanned material).
+- **Plan B:** material + qty + line + reason (dropdown) + optional comment → procurement
+  accepts (adjust qty) or rejects (reason + comment) → warehouse sees approved ones on a
+  separate Plan B page and prepares only those.
+- **Timer:** planned request → starts at send. Plan B → starts WHEN PROCUREMENT APPROVES
+  (waiting for approval is not counted against the warehouse). Plan B records both times:
+  when requested, and when approved.
+- **Warehouse:** Coming requests = default page (the TV). Boxes shown FIFO (INV- first, then
+  smallest batch); warehouse can pick any box, or ADD AN HU MANUALLY (HU + qty) for leftover/
+  old stock not in the list.
+- **Never feed more than needed:** if a box/scan would exceed the remaining needed qty, the
+  app REJECTS the over-feed — only the needed amount is fed (the box may hold more).
+- **Warehouse can correct mistakes:** undo / edit / remove any scan. Removing restores stock.
+  History keeps the full trail (voided, never truly deleted).
+- **Freeze page (procurement/planner):** pick an RM → see lines + PNs using it → freeze
+  EVERYWHERE or freeze only on a chosen PN; easy unfreeze. Frozen = TL cannot request it.
+- **Admin** creates users + assigns lines. Start with ONE team leader + their line, scale daily.
+- **Undo/edit/remove on EVERY action** (requests cancel, Plan B withdraw, freeze lift, approval
+  reverse) — every reversal logged, nothing truly deleted.
+
+### Data-safety rules (critical — must hold)
+- **feed_history table:** every feed frozen by date (who, material, batch, HU, qty, line, PN).
+  Permanent. Re-import NEVER changes or deletes a past feed.
+- **LT10 re-import** mid-week refreshes ONLY the current stock snapshot. Already-fed lines stay fed.
+- **Plan re-import mid-week** (PN switched) affects ONLY today + future days. Past days stay fed
+  against the old plan. Week's used total carries over (adds, never resets).
+- **Imports are date-scoped:** a file only affects the dates inside it. Re-importing week 25
+  never touches week 24. Each week is its own record by date.
+- **Stays fast:** ~100–300k rows/year is tiny for SQL; index on (date, line, material). Live
+  screens read only today's open requests.
+
+### V1 build steps (ordered — stop for review + commit after each)
+1. **Hide quantities from team leader.** Remove weekly/stock numbers from the TL request screen.
+   Keep requested-vs-fed on My requests. (One screen.)
+2. **Over-feed guard.** Block feeding more than the remaining needed qty; feed only what's needed.
+3. **Manual HU add.** Warehouse can add a box by HU + qty when not in the FIFO list (old/leftover).
+4. **Scan corrections.** Undo / edit / remove a scan; removing restores stock; log the change.
+5. **feed_history table.** Freeze every feed by date in its own table, untouched by re-imports.
+6. **Plan B flow.** TL Plan B page (material/qty/line/reason/comment) → procurement accept/reject
+   (adjust qty) → warehouse Plan B page (prepare approved only). Timer starts at approval; record
+   requested-at + approved-at.
+7. **Freeze-by-PN page.** Procurement/planner: pick RM → see lines+PNs → freeze everywhere or
+   per-PN; unfreeze. Builds on existing freeze control.
+8. **Import safety.** Verify/enforce: mid-week re-import touches only today+future, never past days
+   or other weeks; fed history untouched. Add tests for these rules.
+
+### V1 screens (10 total — most already exist)
+1 TL Planned request (no qty shown) · 2 TL Plan B · 3 TL My requests (requested vs fed) ·
+4 WH Coming requests (TV default) · 5 WH Scan to feed (FIFO + manual HU + over-feed guard) ·
+6 WH Plan B page · 7 Procurement Plan B approvals · 8 Admin add users + assign lines ·
+9 Procurement/Planner freeze page (whole/per-PN) · 10 WH scan corrections (+ undo everywhere).
+
+---
+
 ## The warehouse live screen — the heart of the app (NEW PRIMARY FOCUS)
 
 The single most important feature: a **live "Coming requests" screen** shown on a TV in

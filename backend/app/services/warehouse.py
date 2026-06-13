@@ -16,7 +16,8 @@ from fastapi import HTTPException, status
 from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.orm import Session
 
-from app.models.master_data import Material, PartNumber, ProductionLine
+from app.core.dates import plan_week_range
+from app.models.master_data import DailyPlan, Material, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.stock import Stock
 from app.models.users import User
@@ -100,6 +101,32 @@ def get_queue(
         .subquery()
     )
 
+    # Plan context per (part_number, material), matching how the weekly limit the
+    # team leader is held to is tracked. Lets the warehouse compare a requested
+    # quantity against today's plan and the whole week's plan before feeding.
+    today = datetime.now(UTC).date()
+    plan_start, plan_end = plan_week_range(today)
+    planned_today = (
+        select(
+            DailyPlan.part_number_id.label("part_number_id"),
+            DailyPlan.material_code.label("material_code"),
+            func.sum(DailyPlan.qty_needed_today).label("qty"),
+        )
+        .where(DailyPlan.plan_date == today)
+        .group_by(DailyPlan.part_number_id, DailyPlan.material_code)
+        .subquery()
+    )
+    weekly_total = (
+        select(
+            DailyPlan.part_number_id.label("part_number_id"),
+            DailyPlan.material_code.label("material_code"),
+            func.sum(DailyPlan.qty_needed_today).label("qty"),
+        )
+        .where(DailyPlan.plan_date >= plan_start, DailyPlan.plan_date < plan_end)
+        .group_by(DailyPlan.part_number_id, DailyPlan.material_code)
+        .subquery()
+    )
+
     stmt = (
         select(
             RequestLine.id.label("request_line_id"),
@@ -112,6 +139,8 @@ def get_queue(
             RequestLine.quantity.label("qty_requested"),
             RequestLine.qty_fed.label("qty_fed"),
             stock_summary.c.qty_in_stock.label("qty_in_stock"),
+            planned_today.c.qty.label("qty_planned_today"),
+            weekly_total.c.qty.label("qty_weekly_total"),
             Request.created_at.label("requested_at"),
             User.full_name.label("requested_by_name"),
             User.personnel_id.label("requested_by_personnel_id"),
@@ -123,6 +152,20 @@ def get_queue(
         .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
         .join(Material, Material.material_code == RequestLine.material_code)
         .outerjoin(stock_summary, stock_summary.c.material_code == RequestLine.material_code)
+        .outerjoin(
+            planned_today,
+            and_(
+                planned_today.c.part_number_id == Request.part_number_id,
+                planned_today.c.material_code == RequestLine.material_code,
+            ),
+        )
+        .outerjoin(
+            weekly_total,
+            and_(
+                weekly_total.c.part_number_id == Request.part_number_id,
+                weekly_total.c.material_code == RequestLine.material_code,
+            ),
+        )
         .where(RequestLine.status.in_(statuses))
         .order_by(Request.created_at, RequestLine.id)
     )
@@ -142,6 +185,12 @@ def get_queue(
             qty_requested=float(row.qty_requested),
             qty_fed=float(row.qty_fed),
             qty_in_stock=float(row.qty_in_stock) if row.qty_in_stock is not None else 0.0,
+            qty_planned_today=(
+                float(row.qty_planned_today) if row.qty_planned_today is not None else None
+            ),
+            qty_weekly_total=(
+                float(row.qty_weekly_total) if row.qty_weekly_total is not None else None
+            ),
             requested_at=row.requested_at,
             requested_by_name=row.requested_by_name,
             requested_by_personnel_id=row.requested_by_personnel_id,
