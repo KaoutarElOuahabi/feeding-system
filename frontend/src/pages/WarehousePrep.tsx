@@ -98,7 +98,10 @@ export function WarehousePrep() {
   // Which queue rows are expanded to show their scans.
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
 
-  const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{
+    msg: string;
+    severity: 'success' | 'error' | 'warning';
+  } | null>(null);
 
   // Deep link from the Coming Requests board: ?line_id=&status=&focus= pre-loads
   // the queue on that line and expands the clicked request line, ready to scan.
@@ -163,10 +166,18 @@ export function WarehousePrep() {
       return data;
     },
     onSuccess: (result) => {
-      setToast({
-        msg: `Fed ${result.qty_scanned} from HU ${result.hu} → ${result.material_code} (${result.qty_fed} of ${result.qty_requested})`,
-        severity: 'success',
-      });
+      // Over-feed guard: the scan was capped to what the line still needed.
+      if (result.over_fed_capped) {
+        setToast({
+          msg: `Only ${result.qty_scanned} more needed — fed ${result.qty_scanned}, ${result.qty_left_in_box} remains in the box. (${result.qty_fed} of ${result.qty_requested})`,
+          severity: 'warning',
+        });
+      } else {
+        setToast({
+          msg: `Fed ${result.qty_scanned} from HU ${result.hu} → ${result.material_code} (${result.qty_fed} of ${result.qty_requested})`,
+          severity: 'success',
+        });
+      }
       resetScanFields();
       refreshQueue();
     },

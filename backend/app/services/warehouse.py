@@ -33,6 +33,10 @@ from app.schemas.warehouse import (
 # Statuses a scan may still feed into.
 _OPEN_STATUSES = (RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS)
 
+# Tolerance so floating-point rounding never trips the over-feed guard on an
+# exactly-on-target quantity.
+_QTY_EPSILON = 1e-9
+
 # Feeding target: a request fed within this window of being sent counts as on time.
 _FEEDING_LIMIT = timedelta(hours=2)
 # Request lines that belong on the traceability history (everything past "just sent").
@@ -260,6 +264,25 @@ def scan_hu(
             f"No open request line for material {material_code}",
         )
 
+    # Over-feed guard (V1 Step 2): never feed more than this line still needs.
+    # Cap the scan to the remaining needed qty (requested - already fed) — the
+    # excess stays in the box. A line already fully fed takes nothing more.
+    needed = db.execute(
+        select(RequestLine.quantity, RequestLine.qty_fed).where(RequestLine.id == target_id)
+    ).one()
+    remaining_needed = float(needed.quantity) - float(needed.qty_fed)
+    if remaining_needed <= _QTY_EPSILON:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Request for {material_code} is already fully fed "
+            f"({float(needed.qty_fed):g} of {float(needed.quantity):g}) — nothing more needed.",
+        )
+    attempted_qty = scan_qty
+    over_fed_capped = scan_qty > remaining_needed + _QTY_EPSILON
+    if over_fed_capped:
+        scan_qty = remaining_needed
+    qty_left_in_box = attempted_qty - scan_qty
+
     db.commit()  # release the read lock before the conditional write
 
     # Atomic guard: consume the box only if it still holds enough — the loser of a
@@ -318,6 +341,8 @@ def scan_hu(
         qty_fed=float(line.qty_fed),
         qty_requested=float(line.quantity),
         status=line.status,
+        over_fed_capped=over_fed_capped,
+        qty_left_in_box=qty_left_in_box,
     )
 
 

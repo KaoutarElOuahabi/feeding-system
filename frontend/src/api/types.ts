@@ -171,10 +171,12 @@ export interface ScanResult {
   material_code: string;
   hu: string;
   storage_bin: string | null;
-  qty_scanned: number;
+  qty_scanned: number; // what was actually fed (capped to the remaining need)
   qty_fed: number; // line total fed so far
   qty_requested: number;
   status: RequestLineStatus;
+  over_fed_capped: boolean; // true when the scan was capped to avoid over-feeding
+  qty_left_in_box: number; // excess not fed, still in the box
 }
 
 // One available HU box for a material, in FIFO pick order (oldest batch first).

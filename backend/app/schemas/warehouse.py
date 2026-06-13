@@ -50,10 +50,14 @@ class ScanResult(BaseModel):
     material_code: str
     hu: str
     storage_bin: str | None
-    qty_scanned: float
+    qty_scanned: float  # what was actually fed (capped to remaining need)
     qty_fed: float  # line total fed so far
     qty_requested: float
     status: RequestLineStatus
+    # Over-feed guard: True when the scan was capped to the line's remaining need;
+    # qty_left_in_box is the excess that was NOT fed and stays in the box.
+    over_fed_capped: bool = False
+    qty_left_in_box: float = 0.0
 
 
 class StockBox(BaseModel):

@@ -23,7 +23,7 @@ def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token(client, personnel_id)}"}
 
 
-def _create_request_as_tl(client, catalog, materials):
+def _create_request_as_tl(client, catalog, materials, qty: float = 1):
     # Per-PN plan so the weekly gate lets these materials through.
     db = _TestingSession()
     try:
@@ -45,7 +45,7 @@ def _create_request_as_tl(client, catalog, materials):
     body = {
         "production_line_id": catalog["line_active_id"],
         "part_number_id": catalog["part_number_id"],
-        "lines": [{"material_code": code, "quantity": 1} for code in materials],
+        "lines": [{"material_code": code, "quantity": qty} for code in materials],
     }
     r = client.post("/requests", json=body, headers=_auth(client, "5260"))
     assert r.status_code == 201, r.text
@@ -137,7 +137,7 @@ def test_scan_forbidden_for_team_leader(client, seed_users, catalog):
 
 def test_scan_marks_line_in_progress(client, seed_users, catalog):
     """Scanning an HU box feeds its material's line: qty_fed grows, status -> IN_PROGRESS."""
-    _create_request_as_tl(client, catalog, ["M1"])
+    _create_request_as_tl(client, catalog, ["M1"], qty=10)
     r = client.post(
         "/warehouse/scan",
         json={"hu": "HU-A01", "qty": 4},
@@ -164,7 +164,8 @@ def test_scan_marks_line_in_progress(client, seed_users, catalog):
 
 def test_scan_rejects_overscan_then_emptied_hu(client, seed_users, catalog):
     """Guards on a box: can't feed more than it holds, and an emptied HU can't be re-fed."""
-    _create_request_as_tl(client, catalog, ["M1"])
+    # Request 10 so feeding the whole 10-unit box isn't capped by the over-feed guard.
+    _create_request_as_tl(client, catalog, ["M1"], qty=10)
     headers = _auth(client, "9001")
 
     # HU-A01 holds 10 — asking for 11 is rejected.
@@ -179,6 +180,47 @@ def test_scan_rejects_overscan_then_emptied_hu(client, seed_users, catalog):
     # The box is now empty, so scanning it again is a 404 (no stock on that HU).
     second = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=headers)
     assert second.status_code == 404
+
+
+def test_scan_caps_over_feed_to_remaining_need(client, seed_users, catalog):
+    """Over-feed guard: a box holding more than needed feeds only the remaining need.
+
+    Prevents the pre-guard bug where the whole box was fed (e.g. 2631 for a request
+    of 100). The excess stays in the box; stock is decremented only by what was fed.
+    """
+    _create_request_as_tl(client, catalog, ["M1"], qty=2)  # need 2; HU-A01 holds 10
+    headers = _auth(client, "9001")
+
+    r = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=headers)
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["qty_scanned"] == 2.0  # capped to the remaining need, not 10
+    assert body["qty_fed"] == 2.0
+    assert body["over_fed_capped"] is True
+    assert body["qty_left_in_box"] == 8.0
+
+    # Only the needed 2 left the box (8 of the original 10 remain in stock).
+    db = _TestingSession()
+    try:
+        box = db.scalar(select(Stock).where(Stock.hu == "HU-A01"))
+        assert float(box.quantity) == 8.0
+    finally:
+        db.close()
+
+
+def test_scan_blocks_when_already_fully_fed(client, seed_users, catalog):
+    """A line already at its requested qty takes nothing more — the scan is rejected."""
+    _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    headers = _auth(client, "9001")
+
+    first = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 2}, headers=headers)
+    assert first.status_code == 200
+    assert first.json()["qty_fed"] == 2.0
+
+    # Fully fed now — another scan for M1 is refused (nothing more needed).
+    again = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 1}, headers=headers)
+    assert again.status_code == 409
+    assert "already fully fed" in again.json()["detail"]
 
 
 def test_scan_unknown_hu_returns_404(client, seed_users, catalog):
