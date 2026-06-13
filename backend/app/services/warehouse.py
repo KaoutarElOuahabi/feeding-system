@@ -346,6 +346,94 @@ def scan_hu(
     )
 
 
+def add_manual_box(
+    db: Session,
+    user: User,
+    request_line_id: int,
+    hu: str,
+    qty: float,
+) -> ScanResult:
+    """Feed a manually-entered box (HU + qty) into a specific request line.
+
+    For old/leftover stock not captured in the latest LT10 import: there's no Stock
+    row to look up or decrement — the warehouse vouches for the physical box. The
+    feed is still recorded as a Scan (full traceability) and goes through the SAME
+    over-feed guard as a normal scan: capped to the line's remaining need, and a
+    fully-fed line takes nothing more. (Undoing such a scan will materialise the box
+    as tracked stock, which is fine — it physically exists.)
+    """
+    now = _utcnow_naive()
+    if qty <= 0:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Quantity must be positive")
+
+    line = db.get(RequestLine, request_line_id)
+    if line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
+    if line.status not in _OPEN_STATUSES:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"Cannot feed a {line.status} line"
+        )
+
+    # Over-feed guard (same rule as scan_hu): never feed more than still needed.
+    remaining_needed = float(line.quantity) - float(line.qty_fed)
+    if remaining_needed <= _QTY_EPSILON:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Request for {line.material_code} is already fully fed "
+            f"({float(line.qty_fed):g} of {float(line.quantity):g}) — nothing more needed.",
+        )
+    attempted_qty = float(qty)
+    over_fed_capped = attempted_qty > remaining_needed + _QTY_EPSILON
+    scan_qty = remaining_needed if over_fed_capped else attempted_qty
+    qty_left_in_box = attempted_qty - scan_qty
+
+    db.add(
+        Scan(
+            request_line_id=line.id,
+            hu=hu,
+            qty_scanned=scan_qty,
+            storage_bin=None,
+            batch=None,
+            scanned_by=user.id,
+        )
+    )
+    db.execute(
+        update(RequestLine)
+        .where(RequestLine.id == line.id)
+        .values(
+            qty_fed=RequestLine.qty_fed + scan_qty,
+            prepared_by=user.id,
+            prepared_at=now,
+            status=case(
+                (RequestLine.status == RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS),
+                else_=RequestLine.status,
+            ),
+        )
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+
+    # `line` was loaded before the Core UPDATE; reload it (the session keeps
+    # instances on commit, so it would otherwise hold the stale qty_fed).
+    db.refresh(line)
+    scan = db.scalar(
+        select(Scan).where(Scan.request_line_id == line.id).order_by(Scan.id.desc()).limit(1)
+    )
+    return ScanResult(
+        scan_id=scan.id,
+        request_line_id=line.id,
+        material_code=line.material_code,
+        hu=hu,
+        storage_bin=None,
+        qty_scanned=scan_qty,
+        qty_fed=float(line.qty_fed),
+        qty_requested=float(line.quantity),
+        status=line.status,
+        over_fed_capped=over_fed_capped,
+        qty_left_in_box=qty_left_in_box,
+    )
+
+
 def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
     """Close a request line (warehouse judgment) — only an open line can be closed."""
     line = db.get(RequestLine, request_line_id)

@@ -29,6 +29,7 @@ import {
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
+import AddBoxIcon from '@mui/icons-material/AddBox';
 import SearchIcon from '@mui/icons-material/Search';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
@@ -38,6 +39,7 @@ import UndoIcon from '@mui/icons-material/Undo';
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type {
+  ManualBoxRequest,
   ProductionLine,
   RequestLineStatus,
   ScanRecord,
@@ -160,24 +162,29 @@ export function WarehousePrep() {
     queryClient.invalidateQueries({ queryKey: ['line-boxes'] });
   }
 
+  // Shared toast for any feed outcome (scan or manual box). The over-feed guard
+  // caps the fed qty to what the line still needed; surface that as a warning.
+  function showScanOutcome(result: ScanResult) {
+    if (result.over_fed_capped) {
+      setToast({
+        msg: `Only ${result.qty_scanned} more needed — fed ${result.qty_scanned}, ${result.qty_left_in_box} remains in the box. (${result.qty_fed} of ${result.qty_requested})`,
+        severity: 'warning',
+      });
+    } else {
+      setToast({
+        msg: `Fed ${result.qty_scanned} from HU ${result.hu} → ${result.material_code} (${result.qty_fed} of ${result.qty_requested})`,
+        severity: 'success',
+      });
+    }
+  }
+
   const scanMutation = useMutation({
     mutationFn: async (payload: ScanRequest) => {
       const { data } = await apiClient.post<ScanResult>('/warehouse/scan', payload);
       return data;
     },
     onSuccess: (result) => {
-      // Over-feed guard: the scan was capped to what the line still needed.
-      if (result.over_fed_capped) {
-        setToast({
-          msg: `Only ${result.qty_scanned} more needed — fed ${result.qty_scanned}, ${result.qty_left_in_box} remains in the box. (${result.qty_fed} of ${result.qty_requested})`,
-          severity: 'warning',
-        });
-      } else {
-        setToast({
-          msg: `Fed ${result.qty_scanned} from HU ${result.hu} → ${result.material_code} (${result.qty_fed} of ${result.qty_requested})`,
-          severity: 'success',
-        });
-      }
+      showScanOutcome(result);
       resetScanFields();
       refreshQueue();
     },
@@ -550,6 +557,21 @@ export function WarehousePrep() {
                               canPick={canEdit}
                               onPick={pickBox}
                             />
+                            {canEdit && (
+                              <ManualBoxAdd
+                                requestLineId={item.request_line_id}
+                                onResult={(result) => {
+                                  showScanOutcome(result);
+                                  refreshQueue();
+                                }}
+                                onError={(error) =>
+                                  setToast({
+                                    msg: apiErrorMessage(error, 'Failed to add box.'),
+                                    severity: 'error',
+                                  })
+                                }
+                              />
+                            )}
                             <ScansSubTable
                               requestLineId={item.request_line_id}
                               canUndo={canEdit}
@@ -670,6 +692,100 @@ function BoxesToFeed({ requestLineId, canPick, onPick }: BoxesToFeedProps) {
           </TableBody>
         </Table>
       )}
+    </Box>
+  );
+}
+
+interface ManualBoxAddProps {
+  requestLineId: number;
+  onResult: (result: ScanResult) => void;
+  onError: (error: unknown) => void;
+}
+
+// Add a box that isn't in the FIFO list — for old/leftover stock not captured in
+// the latest LT10 import. Enter HU + qty; the server applies the same over-feed
+// guard (capped to the line's remaining need) as a normal scan.
+function ManualBoxAdd({ requestLineId, onResult, onError }: ManualBoxAddProps) {
+  const queryClient = useQueryClient();
+  const [hu, setHu] = useState('');
+  const [qty, setQty] = useState('');
+
+  const mutation = useMutation({
+    mutationFn: async (payload: ManualBoxRequest) => {
+      const { data } = await apiClient.post<ScanResult>(
+        `/warehouse/request-lines/${requestLineId}/manual-box`,
+        payload,
+      );
+      return data;
+    },
+    onSuccess: (result) => {
+      onResult(result);
+      setHu('');
+      setQty('');
+      queryClient.invalidateQueries({ queryKey: ['line-scans', requestLineId] });
+      queryClient.invalidateQueries({ queryKey: ['line-boxes', requestLineId] });
+    },
+    onError,
+  });
+
+  const parsedQty = qty.trim() === '' ? NaN : Number(qty);
+  const canAdd =
+    hu.trim() !== '' && Number.isFinite(parsedQty) && parsedQty > 0 && !mutation.isPending;
+
+  function submit() {
+    if (!canAdd) return;
+    mutation.mutate({ hu: hu.trim(), qty: parsedQty });
+  }
+
+  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    submit();
+  }
+
+  return (
+    <Box sx={{ mx: 2, mb: 2 }}>
+      <Typography variant="subtitle2" gutterBottom>
+        Add a box manually (not in the list)
+      </Typography>
+      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'flex-start' }}>
+        <TextField
+          label="HU"
+          size="small"
+          placeholder="HU / box number"
+          value={hu}
+          onChange={(e) => setHu(e.target.value)}
+          onKeyDown={handleKeyDown}
+          autoComplete="off"
+          disabled={mutation.isPending}
+          sx={{ minWidth: 220 }}
+        />
+        <TextField
+          label="Qty"
+          size="small"
+          type="number"
+          value={qty}
+          onChange={(e) => setQty(e.target.value)}
+          onKeyDown={handleKeyDown}
+          inputProps={{ min: 0, step: 'any' }}
+          autoComplete="off"
+          disabled={mutation.isPending}
+          sx={{ width: 140 }}
+        />
+        <Button
+          variant="outlined"
+          startIcon={<AddBoxIcon />}
+          onClick={submit}
+          disabled={!canAdd}
+          sx={{ height: 40 }}
+        >
+          Add box
+        </Button>
+      </Stack>
+      <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
+        For old/leftover stock not in the latest import. Capped to the remaining needed
+        amount, same as a scan.
+      </Typography>
     </Box>
   );
 }

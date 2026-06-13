@@ -11,6 +11,7 @@ from app.models.users import User
 from app.schemas.requests import RequestLineRead
 from app.schemas.warehouse import (
     HistoryItem,
+    ManualBoxRequest,
     ScanRecord,
     ScanRequest,
     ScanResult,
@@ -56,6 +57,24 @@ def scan(
     """Scan one HU box — material/qty/bin are read from stock by HU."""
     return warehouse_service.scan_hu(
         db, current_user, payload.hu, payload.qty, payload.line_id
+    )
+
+
+@router.post(
+    "/request-lines/{request_line_id}/manual-box", response_model=ScanResult
+)
+def add_manual_box(
+    request_line_id: int,
+    payload: ManualBoxRequest,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> ScanResult:
+    """Feed a manually-entered box (HU + qty) for stock not in the FIFO list.
+
+    Same over-feed guard as a normal scan — capped to the line's remaining need.
+    """
+    return warehouse_service.add_manual_box(
+        db, current_user, request_line_id, payload.hu, payload.qty
     )
 
 

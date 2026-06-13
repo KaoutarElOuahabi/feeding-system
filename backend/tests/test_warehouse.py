@@ -223,6 +223,77 @@ def test_scan_blocks_when_already_fully_fed(client, seed_users, catalog):
     assert "already fully fed" in again.json()["detail"]
 
 
+def test_manual_box_feeds_untracked_stock_capped(client, seed_users, catalog):
+    """Manual HU add (box not in stock) feeds a line, capped to the remaining need.
+
+    For old/leftover stock not in the latest LT10 import — there's no Stock row, so
+    tracked stock is untouched, but the feed is recorded and the over-feed guard
+    still caps it.
+    """
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=2)  # need 2
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    r = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "MANUAL-OLD-1", "qty": 10},  # HU not in stock
+        headers=headers,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["qty_scanned"] == 2.0  # capped to the remaining need
+    assert body["qty_fed"] == 2.0
+    assert body["over_fed_capped"] is True
+    assert body["qty_left_in_box"] == 8.0
+    assert body["status"] == "IN_PROGRESS"
+
+    # Recorded as a scan (traceability) with the manual HU.
+    scans = client.get(f"/warehouse/request-lines/{rl_id}/scans", headers=headers).json()
+    assert any(s["hu"] == "MANUAL-OLD-1" for s in scans)
+
+    # Tracked stock (HU-A01 = 10) is untouched — the manual box was never in stock.
+    db = _TestingSession()
+    try:
+        box = db.scalar(select(Stock).where(Stock.hu == "HU-A01"))
+        assert float(box.quantity) == 10.0
+    finally:
+        db.close()
+
+
+def test_manual_box_blocks_when_already_fully_fed(client, seed_users, catalog):
+    """A manual add into a fully-fed line is refused, like a scan."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    first = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "MANUAL-1", "qty": 2},
+        headers=headers,
+    )
+    assert first.status_code == 200
+    assert first.json()["qty_fed"] == 2.0
+
+    again = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "MANUAL-2", "qty": 1},
+        headers=headers,
+    )
+    assert again.status_code == 409
+    assert "already fully fed" in again.json()["detail"]
+
+
+def test_manual_box_forbidden_for_team_leader(client, seed_users, catalog):
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    rl_id = req["lines"][0]["id"]
+    r = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "MANUAL-1", "qty": 1},
+        headers=_auth(client, "5260"),
+    )
+    assert r.status_code == 403
+
+
 def test_scan_unknown_hu_returns_404(client, seed_users, catalog):
     _create_request_as_tl(client, catalog, ["M1"])
     r = client.post(

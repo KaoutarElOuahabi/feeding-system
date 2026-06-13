@@ -179,6 +179,13 @@ export interface ScanResult {
   qty_left_in_box: number; // excess not fed, still in the box
 }
 
+// Feed a manually-entered box (HU + qty) into a request line — for old/leftover
+// stock not in the latest LT10 import. Still capped by the over-feed guard.
+export interface ManualBoxRequest {
+  hu: string;
+  qty: number;
+}
+
 // One available HU box for a material, in FIFO pick order (oldest batch first).
 export interface StockBox {
   hu: string;

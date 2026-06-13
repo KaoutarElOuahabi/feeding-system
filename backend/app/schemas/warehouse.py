@@ -42,6 +42,17 @@ class ScanRequest(BaseModel):
     line_id: int | None = None
 
 
+class ManualBoxRequest(BaseModel):
+    """Feed a manually-entered box (HU + qty) into a request line.
+
+    For old/leftover stock not in the latest LT10 import — no stock lookup; the
+    warehouse vouches for the physical box. Still capped by the over-feed guard.
+    """
+
+    hu: str = Field(..., min_length=1, max_length=40)
+    qty: float = Field(..., gt=0)
+
+
 class ScanResult(BaseModel):
     """Outcome of one HU scan: what was fed and where the line stands now."""
 
