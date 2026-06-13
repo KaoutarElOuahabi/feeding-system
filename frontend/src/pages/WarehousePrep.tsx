@@ -25,6 +25,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
@@ -34,7 +35,10 @@ import SearchIcon from '@mui/icons-material/Search';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
 import KeyboardArrowUpIcon from '@mui/icons-material/KeyboardArrowUp';
-import UndoIcon from '@mui/icons-material/Undo';
+import EditIcon from '@mui/icons-material/Edit';
+import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
+import CheckIcon from '@mui/icons-material/Check';
+import CloseIcon from '@mui/icons-material/Close';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
@@ -42,6 +46,7 @@ import type {
   ManualBoxRequest,
   ProductionLine,
   RequestLineStatus,
+  ScanEditRequest,
   ScanRecord,
   ScanRequest,
   ScanResult,
@@ -217,13 +222,31 @@ export function WarehousePrep() {
     },
     onSuccess: (result) => {
       setToast({
-        msg: `Scan undone — stock restored (now ${result.qty_fed} of ${result.qty_requested}).`,
+        msg: `Scan removed — stock restored (now ${result.qty_fed} of ${result.qty_requested}).`,
         severity: 'success',
       });
       refreshQueue();
     },
     onError: (error) => {
-      setToast({ msg: apiErrorMessage(error, 'Failed to undo scan.'), severity: 'error' });
+      setToast({ msg: apiErrorMessage(error, 'Failed to remove scan.'), severity: 'error' });
+    },
+  });
+
+  const editMutation = useMutation({
+    mutationFn: async ({ scanId, qty }: { scanId: number; qty: number }) => {
+      const payload: ScanEditRequest = { qty };
+      const { data } = await apiClient.patch<ScanResult>(`/warehouse/scans/${scanId}`, payload);
+      return data;
+    },
+    onSuccess: (result) => {
+      setToast({
+        msg: `Scan corrected — HU ${result.hu} now ${result.qty_scanned} (${result.qty_fed} of ${result.qty_requested}).`,
+        severity: 'success',
+      });
+      refreshQueue();
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to edit scan.'), severity: 'error' });
     },
   });
 
@@ -574,10 +597,16 @@ export function WarehousePrep() {
                             )}
                             <ScansSubTable
                               requestLineId={item.request_line_id}
-                              canUndo={canEdit}
-                              onUndo={(scanId) => undoMutation.mutate(scanId)}
-                              undoPendingId={
+                              canEdit={canEdit}
+                              onRemove={(scanId) => undoMutation.mutate(scanId)}
+                              onEdit={(scanId, qty) => editMutation.mutate({ scanId, qty })}
+                              removePendingId={
                                 undoMutation.isPending ? (undoMutation.variables ?? null) : null
+                              }
+                              editPendingId={
+                                editMutation.isPending
+                                  ? (editMutation.variables?.scanId ?? null)
+                                  : null
                               }
                             />
                           </Collapse>
@@ -792,12 +821,21 @@ function ManualBoxAdd({ requestLineId, onResult, onError }: ManualBoxAddProps) {
 
 interface ScansSubTableProps {
   requestLineId: number;
-  canUndo: boolean;
-  onUndo: (scanId: number) => void;
-  undoPendingId: number | null;
+  canEdit: boolean;
+  onRemove: (scanId: number) => void;
+  onEdit: (scanId: number, qty: number) => void;
+  removePendingId: number | null;
+  editPendingId: number | null;
 }
 
-function ScansSubTable({ requestLineId, canUndo, onUndo, undoPendingId }: ScansSubTableProps) {
+function ScansSubTable({
+  requestLineId,
+  canEdit,
+  onRemove,
+  onEdit,
+  removePendingId,
+  editPendingId,
+}: ScansSubTableProps) {
   const scansQuery = useQuery({
     queryKey: ['line-scans', requestLineId],
     queryFn: async () => {
@@ -808,7 +846,38 @@ function ScansSubTable({ requestLineId, canUndo, onUndo, undoPendingId }: ScansS
     },
   });
 
+  // Inline edit: the scan being corrected and its draft qty. Cleared on save/cancel.
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [draftQty, setDraftQty] = useState('');
+
   const scans = scansQuery.data ?? [];
+
+  function startEdit(scan: ScanRecord) {
+    setEditingId(scan.scan_id);
+    setDraftQty(String(scan.qty_scanned));
+  }
+
+  function cancelEdit() {
+    setEditingId(null);
+    setDraftQty('');
+  }
+
+  function saveEdit(scanId: number) {
+    const parsed = Number(draftQty);
+    if (!Number.isFinite(parsed) || parsed <= 0) return;
+    onEdit(scanId, parsed);
+    cancelEdit();
+  }
+
+  function handleEditKeyDown(event: KeyboardEvent<HTMLDivElement>, scanId: number) {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      saveEdit(scanId);
+    } else if (event.key === 'Escape') {
+      event.preventDefault();
+      cancelEdit();
+    }
+  }
 
   return (
     <Box sx={{ m: 2 }}>
@@ -833,31 +902,101 @@ function ScansSubTable({ requestLineId, canUndo, onUndo, undoPendingId }: ScansS
               <TableCell align="right">Qty</TableCell>
               <TableCell>Bin</TableCell>
               <TableCell>Scanned At</TableCell>
-              <TableCell align="right">Action</TableCell>
+              <TableCell align="right">Actions</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {scans.map((scan) => (
-              <TableRow key={scan.scan_id}>
-                <TableCell>{scan.hu}</TableCell>
-                <TableCell align="right">{scan.qty_scanned}</TableCell>
-                <TableCell>{scan.storage_bin ?? '—'}</TableCell>
-                <TableCell>{formatTimestamp(scan.scanned_at)}</TableCell>
-                <TableCell align="right">
-                  {canUndo && (
-                    <Button
-                      size="small"
-                      color="warning"
-                      startIcon={<UndoIcon />}
-                      disabled={undoPendingId === scan.scan_id}
-                      onClick={() => onUndo(scan.scan_id)}
-                    >
-                      Undo
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
+            {scans.map((scan) => {
+              const isEditing = editingId === scan.scan_id;
+              const isBusy = editPendingId === scan.scan_id || removePendingId === scan.scan_id;
+              return (
+                <TableRow key={scan.scan_id}>
+                  <TableCell>{scan.hu === '' ? '(no HU)' : scan.hu}</TableCell>
+                  <TableCell align="right">
+                    {isEditing ? (
+                      <TextField
+                        size="small"
+                        type="number"
+                        value={draftQty}
+                        autoFocus
+                        onChange={(e) => setDraftQty(e.target.value)}
+                        onKeyDown={(e) => handleEditKeyDown(e, scan.scan_id)}
+                        inputProps={{ min: 0, step: 'any', style: { textAlign: 'right' } }}
+                        sx={{ width: 110 }}
+                      />
+                    ) : (
+                      <Stack direction="row" spacing={0.5} alignItems="center" justifyContent="flex-end">
+                        <span>{scan.qty_scanned}</span>
+                        {scan.edited_at && (
+                          <Tooltip title={`Corrected ${formatTimestamp(scan.edited_at)}`}>
+                            <Chip size="small" variant="outlined" color="info" label="edited" />
+                          </Tooltip>
+                        )}
+                      </Stack>
+                    )}
+                  </TableCell>
+                  <TableCell>{scan.storage_bin ?? '—'}</TableCell>
+                  <TableCell>{formatTimestamp(scan.scanned_at)}</TableCell>
+                  <TableCell align="right">
+                    {!canEdit ? null : isEditing ? (
+                      <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                        <Tooltip title="Save">
+                          <span>
+                            <IconButton
+                              size="small"
+                              color="success"
+                              disabled={isBusy || Number(draftQty) <= 0 || draftQty.trim() === ''}
+                              onClick={() => saveEdit(scan.scan_id)}
+                              aria-label="save edit"
+                            >
+                              <CheckIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                        <Tooltip title="Cancel">
+                          <IconButton
+                            size="small"
+                            onClick={cancelEdit}
+                            aria-label="cancel edit"
+                          >
+                            <CloseIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </Stack>
+                    ) : (
+                      <Stack direction="row" spacing={0.5} justifyContent="flex-end">
+                        <Tooltip title="Edit quantity">
+                          <span>
+                            <IconButton
+                              size="small"
+                              color="primary"
+                              disabled={isBusy || editingId !== null}
+                              onClick={() => startEdit(scan)}
+                              aria-label="edit scan"
+                            >
+                              <EditIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                        <Tooltip title="Remove — restores stock">
+                          <span>
+                            <IconButton
+                              size="small"
+                              color="error"
+                              disabled={isBusy || editingId !== null}
+                              onClick={() => onRemove(scan.scan_id)}
+                              aria-label="remove scan"
+                            >
+                              <DeleteOutlineIcon fontSize="small" />
+                            </IconButton>
+                          </span>
+                        </Tooltip>
+                      </Stack>
+                    )}
+                  </TableCell>
+                </TableRow>
+              );
+            })}
           </TableBody>
         </Table>
       )}

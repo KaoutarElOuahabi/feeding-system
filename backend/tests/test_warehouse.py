@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 import app.models  # noqa: F401
 from app.core.database import Base
 from app.models.master_data import DailyPlan, Material, ProductionLine
-from app.models.requests import Request, RequestLine, RequestLineStatus
+from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.stock import Stock
 from app.models.users import User
 from app.services import warehouse as warehouse_service
@@ -375,3 +375,125 @@ def test_concurrent_scans_only_one_succeeds(tmp_path):
     finally:
         check.close()
     engine.dispose()
+
+
+# --- scan corrections: remove (undo) + edit (V1 Step 4) ---------------------
+def _stock_qty(hu: str) -> float:
+    db = _TestingSession()
+    try:
+        box = db.scalar(select(Stock).where(Stock.hu == hu))
+        return float(box.quantity) if box else 0.0
+    finally:
+        db.close()
+
+
+def test_undo_scan_restores_stock_and_reopens_line(client, seed_users, catalog):
+    """Removing the only scan puts stock back and returns the line to SENT (qty_fed 0)."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 4}, headers=headers)
+    assert scan.status_code == 200, scan.text
+    scan_id = scan.json()["scan_id"]
+    assert _stock_qty("HU-A01") == 6.0  # 10 - 4 fed
+
+    undo = client.post(f"/warehouse/scans/{scan_id}/undo", headers=headers)
+    assert undo.status_code == 200, undo.text
+    body = undo.json()
+    assert body["qty_fed"] == 0.0
+    assert body["status"] == "SENT"
+    assert _stock_qty("HU-A01") == 10.0  # fully restored
+
+    # Never hard-deleted: the scan is gone from the active list but voided in the row.
+    scans = client.get(f"/warehouse/request-lines/{rl_id}/scans", headers=headers).json()
+    assert all(s["scan_id"] != scan_id for s in scans)
+    db = _TestingSession()
+    try:
+        row = db.get(Scan, scan_id)
+        assert row.voided is True and row.voided_by is not None and row.voided_at is not None
+    finally:
+        db.close()
+
+
+def test_undo_manual_box_materializes_tracked_stock(client, seed_users, catalog):
+    """Removing a manual (untracked) box gives its qty back as a real Stock row."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    add = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "MANUAL-OLD-9", "qty": 3},
+        headers=headers,
+    )
+    assert add.status_code == 200, add.text
+    scan_id = add.json()["scan_id"]
+    assert _stock_qty("MANUAL-OLD-9") == 0.0  # was never in stock
+
+    undo = client.post(f"/warehouse/scans/{scan_id}/undo", headers=headers)
+    assert undo.status_code == 200, undo.text
+    assert _stock_qty("MANUAL-OLD-9") == 3.0  # materialised on give-back
+
+
+def test_edit_scan_increase_pulls_more_from_box(client, seed_users, catalog):
+    """Editing a scan up feeds the delta from the same box and stamps who/when."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 3}, headers=headers)
+    scan_id = scan.json()["scan_id"]
+    assert _stock_qty("HU-A01") == 7.0
+
+    r = client.patch(f"/warehouse/scans/{scan_id}", json={"qty": 5}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["qty_scanned"] == 5.0
+    assert r.json()["qty_fed"] == 5.0
+    assert _stock_qty("HU-A01") == 5.0  # 2 more pulled
+
+    scans = client.get(f"/warehouse/request-lines/{rl_id}/scans", headers=headers).json()
+    edited = next(s for s in scans if s["scan_id"] == scan_id)
+    assert edited["qty_scanned"] == 5.0
+    assert edited["edited_at"] is not None  # audit: when
+
+
+def test_edit_scan_decrease_gives_stock_back(client, seed_users, catalog):
+    """Editing a scan down returns the delta to the box."""
+    _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    headers = _auth(client, "9001")
+
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 6}, headers=headers)
+    scan_id = scan.json()["scan_id"]
+    assert _stock_qty("HU-A01") == 4.0
+
+    r = client.patch(f"/warehouse/scans/{scan_id}", json={"qty": 2}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert r.json()["qty_fed"] == 2.0
+    assert _stock_qty("HU-A01") == 8.0  # 4 given back
+
+
+def test_edit_scan_blocks_over_feed(client, seed_users, catalog):
+    """An edit can't push the line past what was requested."""
+    _create_request_as_tl(client, catalog, ["M1"], qty=5)
+    headers = _auth(client, "9001")
+
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 3}, headers=headers)
+    scan_id = scan.json()["scan_id"]
+
+    r = client.patch(f"/warehouse/scans/{scan_id}", json={"qty": 6}, headers=headers)
+    assert r.status_code == 409
+    assert "over-feed" in r.json()["detail"]
+    assert _stock_qty("HU-A01") == 7.0  # unchanged (still only the original 3 fed)
+
+
+def test_edit_scan_forbidden_for_team_leader(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    scan = client.post(
+        "/warehouse/scan", json={"hu": "HU-A01", "qty": 3}, headers=_auth(client, "9001")
+    )
+    scan_id = scan.json()["scan_id"]
+    r = client.patch(
+        f"/warehouse/scans/{scan_id}", json={"qty": 4}, headers=_auth(client, "5260")
+    )
+    assert r.status_code == 403

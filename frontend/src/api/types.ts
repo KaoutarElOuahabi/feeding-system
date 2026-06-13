@@ -203,6 +203,14 @@ export interface ScanRecord {
   qty_scanned: number;
   storage_bin: string | null;
   scanned_at: string;
+  edited_at: string | null; // set when the qty was corrected in place (audit)
+}
+
+// Correct a scan's quantity in place. The backend adjusts stock by the delta and
+// stamps who/when; the scan is kept (never hard-deleted) and the over-feed guard
+// still applies.
+export interface ScanEditRequest {
+  qty: number;
 }
 
 export interface UndoResult {

@@ -86,8 +86,15 @@ class StockBox(BaseModel):
     take_first: bool
 
 
+class ScanEditRequest(BaseModel):
+    """Correct a scan's quantity. Adjusts stock by the delta; the scan is kept and
+    stamped with who/when (never hard-deleted)."""
+
+    qty: float = Field(..., gt=0)
+
+
 class ScanRecord(BaseModel):
-    """One recorded (non-voided) scan on a request line, for review/undo."""
+    """One recorded (non-voided) scan on a request line, for review/edit/remove."""
 
     scan_id: int
     request_line_id: int
@@ -95,6 +102,7 @@ class ScanRecord(BaseModel):
     qty_scanned: float
     storage_bin: str | None
     scanned_at: datetime
+    edited_at: datetime | None = None  # set when the qty was corrected in place
 
 
 class UndoResult(BaseModel):

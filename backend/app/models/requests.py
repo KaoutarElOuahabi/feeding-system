@@ -137,6 +137,10 @@ class Scan(Base):
     )
     voided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     voided_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Edit audit: a scan's qty can be corrected in place; record who/when. The scan
+    # row is kept (not deleted) and stock is adjusted by the delta on edit.
+    edited_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    edited_at: Mapped[datetime | None] = mapped_column(DateTime)
 
     request_line: Mapped["RequestLine"] = relationship(back_populates="scans")
 

@@ -466,6 +466,7 @@ def list_scans(db: Session, request_line_id: int) -> list[ScanRecord]:
             qty_scanned=float(s.qty_scanned),
             storage_bin=s.storage_bin,
             scanned_at=s.scanned_at,
+            edited_at=s.edited_at,
         )
         for s in scans
     ]
@@ -561,6 +562,126 @@ def undo_scan(db: Session, user: User, scan_id: int) -> UndoResult:
     return UndoResult(
         scan_id=scan_id,
         request_line_id=line.id,
+        qty_fed=float(line.qty_fed),
+        qty_requested=float(line.quantity),
+        status=line.status,
+    )
+
+
+def edit_scan(db: Session, user: User, scan_id: int, new_qty: float) -> ScanResult:
+    """Correct a scan's quantity in place, adjusting stock by the delta.
+
+    Never hard-deletes: the scan row is kept and stamped with edited_by/edited_at.
+    Feeding more pulls the delta from the same box; reducing gives it back (a box
+    re-imported away, or a manual/untracked box, is materialised on give-back, like
+    undo). An edit may not push the line past its requested qty (over-feed guard).
+    Only allowed while the line is still open (SENT/IN_PROGRESS).
+    """
+    now = _utcnow_naive()
+    new_qty = float(new_qty)
+    if new_qty <= 0:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Quantity must be positive")
+
+    scan = db.get(Scan, scan_id)
+    if scan is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Scan not found")
+    if scan.voided:
+        raise HTTPException(status.HTTP_409_CONFLICT, "Cannot edit an undone scan")
+
+    line = db.get(RequestLine, scan.request_line_id)
+    if line.status not in _OPEN_STATUSES:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Cannot edit a scan on a {line.status} line — reopen it first",
+        )
+
+    old_qty = float(scan.qty_scanned)
+    delta = new_qty - old_qty
+    if abs(delta) <= _QTY_EPSILON:
+        return ScanResult(
+            scan_id=scan.id,
+            request_line_id=line.id,
+            material_code=line.material_code,
+            hu=scan.hu,
+            storage_bin=scan.storage_bin,
+            qty_scanned=old_qty,
+            qty_fed=float(line.qty_fed),
+            qty_requested=float(line.quantity),
+            status=line.status,
+        )
+
+    # Over-feed guard: an edit may not push the line past what was requested.
+    projected_fed = float(line.qty_fed) - old_qty + new_qty
+    if projected_fed > float(line.quantity) + _QTY_EPSILON:
+        max_settable = float(line.quantity) - (float(line.qty_fed) - old_qty)
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Editing to {new_qty:g} would over-feed {line.material_code} "
+            f"({projected_fed:g} of {float(line.quantity):g}); the most you can set "
+            f"here is {max_settable:g}.",
+        )
+
+    box_filter = (
+        Stock.hu == scan.hu,
+        Stock.material_code == line.material_code,
+        Stock.storage_bin == scan.storage_bin,
+        Stock.batch == scan.batch,
+    )
+    if delta > 0:
+        # Feed the delta more — only if the source box still holds it.
+        consumed = db.execute(
+            update(Stock)
+            .where(*box_filter, Stock.quantity >= delta)
+            .values(quantity=Stock.quantity - delta, last_updated=now)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if consumed == 0:
+            # The box exists but lacks stock -> reject; truly missing -> untracked
+            # (manual) box, allow the increase (the warehouse vouches for it).
+            if db.scalar(select(Stock.id).where(*box_filter)) is not None:
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"HU '{scan.hu}' doesn't have {delta:g} more to add.",
+                )
+    else:
+        give_back = -delta
+        restored = db.execute(
+            update(Stock)
+            .where(*box_filter)
+            .values(quantity=Stock.quantity + give_back, last_updated=now)
+            .execution_options(synchronize_session=False)
+        ).rowcount
+        if restored == 0:
+            db.add(
+                Stock(
+                    material_code=line.material_code,
+                    storage_bin=scan.storage_bin,
+                    hu=scan.hu,
+                    batch=scan.batch,
+                    quantity=give_back,
+                    last_updated=now,
+                )
+            )
+
+    scan.qty_scanned = new_qty
+    scan.edited_by = user.id
+    scan.edited_at = now
+    db.execute(
+        update(RequestLine)
+        .where(RequestLine.id == line.id)
+        .values(qty_fed=RequestLine.qty_fed + delta)
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+    db.refresh(line)
+    db.refresh(scan)
+    return ScanResult(
+        scan_id=scan.id,
+        request_line_id=line.id,
+        material_code=line.material_code,
+        hu=scan.hu,
+        storage_bin=scan.storage_bin,
+        qty_scanned=new_qty,
         qty_fed=float(line.qty_fed),
         qty_requested=float(line.quantity),
         status=line.status,

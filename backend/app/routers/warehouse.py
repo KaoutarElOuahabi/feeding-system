@@ -12,6 +12,7 @@ from app.schemas.requests import RequestLineRead
 from app.schemas.warehouse import (
     HistoryItem,
     ManualBoxRequest,
+    ScanEditRequest,
     ScanRecord,
     ScanRequest,
     ScanResult,
@@ -119,5 +120,16 @@ def undo_scan(
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> UndoResult:
-    """Reverse a mis-scan: restore stock, subtract from qty_fed (never hard-deleted)."""
+    """Remove/undo a scan: restore stock, subtract from qty_fed (never hard-deleted)."""
     return warehouse_service.undo_scan(db, current_user, scan_id)
+
+
+@router.patch("/scans/{scan_id}", response_model=ScanResult)
+def edit_scan(
+    scan_id: int,
+    payload: ScanEditRequest,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> ScanResult:
+    """Correct a scan's quantity in place — adjusts stock by the delta, logs who/when."""
+    return warehouse_service.edit_scan(db, current_user, scan_id, payload.qty)
