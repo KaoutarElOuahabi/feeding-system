@@ -497,3 +497,114 @@ def test_edit_scan_forbidden_for_team_leader(client, seed_users, catalog):
         f"/warehouse/scans/{scan_id}", json={"qty": 4}, headers=_auth(client, "5260")
     )
     assert r.status_code == 403
+
+
+# --- feed_history: permanent frozen feed record (V1 Step 5) ------------------
+def _feed_history(client, rl_id: int) -> list[dict]:
+    rows = client.get("/warehouse/feed-history", headers=_auth(client, "9001")).json()
+    return [h for h in rows if h["request_line_id"] == rl_id]
+
+
+def test_mark_done_freezes_one_feed_history_row_per_scan(client, seed_users, catalog):
+    """Closing a line writes a frozen feed_history row per fed box, with full detail."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 4}, headers=headers)
+    client.post("/warehouse/scan", json={"hu": "HU-A02", "qty": 5}, headers=headers)
+
+    assert _feed_history(client, rl_id) == []  # nothing frozen until done
+
+    done = client.patch(f"/warehouse/request-lines/{rl_id}/done", headers=headers)
+    assert done.status_code == 200, done.text
+
+    rows = {h["hu"]: h for h in _feed_history(client, rl_id)}
+    assert set(rows) == {"HU-A01", "HU-A02"}
+    assert rows["HU-A01"]["qty"] == 4.0
+    assert rows["HU-A02"]["qty"] == 5.0
+    for h in rows.values():
+        assert h["material_code"] == "M1"
+        assert h["production_line"] is not None  # frozen line name
+        assert h["fed_by_name"] is not None  # who fed
+        assert h["fed_by_personnel_id"] == "9001"
+        assert h["fed_at"] is not None and h["feed_date"] is not None  # when
+        assert h["qty_requested"] == 10.0
+
+
+def test_voided_scan_excluded_from_feed_history(client, seed_users, catalog):
+    """A removed (voided) scan is never frozen — only what was actually fed."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    s1 = client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 4}, headers=headers)
+    client.post("/warehouse/scan", json={"hu": "HU-A02", "qty": 5}, headers=headers)
+    client.post(f"/warehouse/scans/{s1.json()['scan_id']}/undo", headers=headers)  # remove HU-A01
+
+    client.patch(f"/warehouse/request-lines/{rl_id}/done", headers=headers)
+
+    rows = _feed_history(client, rl_id)
+    assert len(rows) == 1
+    assert rows[0]["hu"] == "HU-A02" and rows[0]["qty"] == 5.0
+
+
+def test_feed_history_survives_lt10_reimport(client, seed_users, catalog):
+    """The key guarantee: a fresh LT10 import wipes/reloads stock but NEVER the history."""
+    import pandas as pd
+    from app.services import imports
+
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+
+    client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 4}, headers=headers)
+    client.patch(f"/warehouse/request-lines/{rl_id}/done", headers=headers)
+
+    before = _feed_history(client, rl_id)
+    assert len(before) == 1
+
+    # Re-import a brand-new LT10 snapshot: zeroes existing stock and loads a new box.
+    df = pd.DataFrame(
+        [{
+            "material_code": "M1", "storage_type": "100", "storage_bin": "BIN-NEW",
+            "hu": "FRESH-HU", "batch": "0000000099", "quantity": 999.0, "uom": "PC",
+        }]
+    )
+    db = _TestingSession()
+    try:
+        imports.upsert_stock(db.connection(), df)
+        db.commit()
+    finally:
+        db.close()
+
+    # Stock really was replaced: old HU-A01 zeroed, the fresh box present.
+    db = _TestingSession()
+    try:
+        assert float(db.scalar(select(Stock.quantity).where(Stock.hu == "FRESH-HU"))) == 999.0
+        old = db.scalar(select(Stock.quantity).where(Stock.hu == "HU-A01"))
+        assert old is None or float(old) == 0.0
+    finally:
+        db.close()
+
+    # ...but the frozen feed record is byte-for-byte untouched.
+    after = _feed_history(client, rl_id)
+    assert after == before
+
+
+def test_feed_history_filter_by_material(client, seed_users, catalog):
+    """The read endpoint filters by material across the frozen record."""
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=3)
+    rl_id = req["lines"][0]["id"]
+    headers = _auth(client, "9001")
+    client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 3}, headers=headers)
+    client.patch(f"/warehouse/request-lines/{rl_id}/done", headers=headers)
+
+    hit = client.get("/warehouse/feed-history?material=M1", headers=headers).json()
+    assert any(h["request_line_id"] == rl_id for h in hit)
+    miss = client.get("/warehouse/feed-history?material=NOPE", headers=headers).json()
+    assert miss == []
+
+
+def test_feed_history_forbidden_for_team_leader(client, seed_users, catalog):
+    assert client.get("/warehouse/feed-history", headers=_auth(client, "5260")).status_code == 403

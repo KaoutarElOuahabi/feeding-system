@@ -5,6 +5,7 @@ Importing this package registers every model on ``Base.metadata`` — Alembic an
 """
 
 from app.core.database import Base
+from app.models.feed_history import FeedHistory
 from app.models.master_data import (
     Bom,
     DailyPlan,
@@ -33,5 +34,6 @@ __all__ = [
     "Request",
     "RequestLine",
     "Scan",
+    "FeedHistory",
     "ProcurementRequest",
 ]

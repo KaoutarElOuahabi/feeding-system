@@ -17,11 +17,13 @@ from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.orm import Session
 
 from app.core.dates import plan_week_range
+from app.models.feed_history import FeedHistory
 from app.models.master_data import DailyPlan, Material, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.stock import Stock
 from app.models.users import User
 from app.schemas.warehouse import (
+    FeedHistoryRow,
     HistoryItem,
     ScanRecord,
     ScanResult,
@@ -434,8 +436,85 @@ def add_manual_box(
     )
 
 
+def _freeze_feed_history(db: Session, line: RequestLine, closed_by: User) -> int:
+    """Write a permanent feed_history row per non-voided scan on a closing line.
+
+    Each row is a frozen snapshot of the box as fed (material, batch, HU, qty, the
+    line/PN it fed, who fed it and when), filed under the feed date. Labels are
+    denormalised so the record stays readable even if master data later changes.
+
+    Idempotent: a scan already in feed_history is skipped, so re-closing a line can
+    never duplicate the record. Returns how many rows were written. This table is
+    intentionally untouched by the LT10/plan imports — it must survive a re-import.
+    """
+    scans = db.scalars(
+        select(Scan).where(Scan.request_line_id == line.id, Scan.voided.is_(False))
+    ).all()
+    if not scans:
+        return 0  # line closed without feeding anything — nothing to freeze
+
+    already_frozen = set(
+        db.scalars(
+            select(FeedHistory.scan_id).where(
+                FeedHistory.scan_id.in_([s.id for s in scans])
+            )
+        ).all()
+    )
+
+    request = db.get(Request, line.request_id)
+    material = db.get(Material, line.material_code)
+    line_name: str | None = None
+    part_number: str | None = None
+    if request is not None:
+        if request.production_line_id is not None:
+            pl = db.get(ProductionLine, request.production_line_id)
+            line_name = pl.name if pl else None
+        if request.part_number_id is not None:
+            pn = db.get(PartNumber, request.part_number_id)
+            part_number = pn.part_number if pn else None
+
+    feeder_cache: dict[int, User | None] = {}
+    written = 0
+    for s in scans:
+        if s.id in already_frozen:
+            continue
+        if s.scanned_by not in feeder_cache:
+            feeder_cache[s.scanned_by] = db.get(User, s.scanned_by)
+        feeder = feeder_cache[s.scanned_by]
+        db.add(
+            FeedHistory(
+                feed_date=s.scanned_at.date(),
+                material_code=line.material_code,
+                material_desc=material.description if material else None,
+                batch=s.batch,
+                hu=s.hu,
+                qty=s.qty_scanned,
+                uom=material.uom if material else None,
+                production_line_id=request.production_line_id if request else None,
+                production_line=line_name,
+                part_number_id=request.part_number_id if request else None,
+                part_number=part_number,
+                fed_by=s.scanned_by,
+                fed_by_name=feeder.full_name if feeder else None,
+                fed_by_personnel_id=feeder.personnel_id if feeder else None,
+                fed_at=s.scanned_at,
+                request_id=line.request_id,
+                request_line_id=line.id,
+                scan_id=s.id,
+                qty_requested=line.quantity,
+                closed_by=closed_by.id,
+            )
+        )
+        written += 1
+    return written
+
+
 def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
-    """Close a request line (warehouse judgment) — only an open line can be closed."""
+    """Close a request line (warehouse judgment) — only an open line can be closed.
+
+    Closing freezes every non-voided scan into ``feed_history`` (the permanent feed
+    record), in the same transaction as the status change.
+    """
     line = db.get(RequestLine, request_line_id)
     if line is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
@@ -444,9 +523,51 @@ def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
             status.HTTP_409_CONFLICT, f"Cannot mark a {line.status} line done"
         )
     line.status = RequestLineStatus.DONE
+    _freeze_feed_history(db, line, user)
     db.commit()
     db.refresh(line)
     return line
+
+
+def list_feed_history(
+    db: Session,
+    day: date | None = None,
+    line_id: int | None = None,
+    material: str | None = None,
+    limit: int = 500,
+) -> list[FeedHistoryRow]:
+    """Read the permanent frozen feed record, newest first. Optional date/line/material filter."""
+    query = select(FeedHistory)
+    if day is not None:
+        query = query.where(FeedHistory.feed_date == day)
+    if line_id is not None:
+        query = query.where(FeedHistory.production_line_id == line_id)
+    if material is not None:
+        query = query.where(FeedHistory.material_code == material)
+    query = query.order_by(
+        FeedHistory.feed_date.desc(), FeedHistory.id.desc()
+    ).limit(limit)
+    rows = db.scalars(query).all()
+    return [
+        FeedHistoryRow(
+            id=r.id,
+            feed_date=r.feed_date,
+            material_code=r.material_code,
+            material_desc=r.material_desc,
+            batch=r.batch,
+            hu=r.hu,
+            qty=float(r.qty),
+            uom=r.uom,
+            production_line=r.production_line,
+            part_number=r.part_number,
+            fed_by_name=r.fed_by_name,
+            fed_by_personnel_id=r.fed_by_personnel_id,
+            fed_at=r.fed_at,
+            request_line_id=r.request_line_id,
+            qty_requested=float(r.qty_requested) if r.qty_requested is not None else None,
+        )
+        for r in rows
+    ]
 
 
 def list_scans(db: Session, request_line_id: int) -> list[ScanRecord]:

@@ -1,6 +1,6 @@
 """Schemas for the warehouse/logistics endpoints."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, Field
 
@@ -140,3 +140,27 @@ class HistoryItem(BaseModel):
     time_taken_seconds: float | None  # request -> last scan; null if never fed
     result: str | None  # "ON_TIME" | "LATE" | None
     status: RequestLineStatus
+
+
+class FeedHistoryRow(BaseModel):
+    """One frozen feed record (one box fed), from the permanent feed_history table.
+
+    Written when a line is marked done and never touched by stock/plan re-imports —
+    a denormalised, immutable snapshot of what was physically fed, filed by date.
+    """
+
+    id: int
+    feed_date: date
+    material_code: str
+    material_desc: str | None
+    batch: str
+    hu: str
+    qty: float
+    uom: str | None
+    production_line: str | None
+    part_number: str | None
+    fed_by_name: str | None
+    fed_by_personnel_id: str | None
+    fed_at: datetime
+    request_line_id: int | None
+    qty_requested: float | None

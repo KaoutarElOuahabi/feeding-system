@@ -10,6 +10,7 @@ from app.core.security import require_role
 from app.models.users import User
 from app.schemas.requests import RequestLineRead
 from app.schemas.warehouse import (
+    FeedHistoryRow,
     HistoryItem,
     ManualBoxRequest,
     ScanEditRequest,
@@ -47,6 +48,21 @@ def get_history(
 ) -> list[HistoryItem]:
     """Read-only feeding history for a day: who requested, who fed, when, on-time."""
     return warehouse_service.get_history(db, day, line_id, result)
+
+
+@router.get("/feed-history", response_model=list[FeedHistoryRow])
+def get_feed_history(
+    day: date | None = None,
+    line_id: int | None = None,
+    material: str | None = None,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> list[FeedHistoryRow]:
+    """Permanent frozen feed record (written on Mark done), newest first.
+
+    Separate from live stock and never altered by LT10/plan re-imports.
+    """
+    return warehouse_service.list_feed_history(db, day, line_id, material)
 
 
 @router.post("/scan", response_model=ScanResult)
