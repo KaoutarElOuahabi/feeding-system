@@ -6,9 +6,12 @@ dependency is overridden to use it, and the rate limiter is disabled to keep
 tests deterministic.
 """
 
+from datetime import UTC, date, datetime, timedelta
+
 import app.models  # noqa: F401  (registers models on Base.metadata)
 import pytest
 from app.core.database import Base, get_db
+from app.core.dates import week_start
 from app.core.security import hash_password, require_role
 from app.main import app
 from app.models.master_data import Bom, Material, PartNumber, ProductionLine
@@ -21,6 +24,37 @@ from sqlalchemy.orm import Session, sessionmaker
 from sqlalchemy.pool import StaticPool
 
 TEST_PASSWORD = "Test1234!"
+
+
+# --- Week-aware plan seeding (kills the Sunday date-flake) -------------------
+# The production plan week is Mon–Sat (Sunday is outside ``plan_week_range``). So
+# seeding a daily plan only for ``today`` gives the weekly gate nothing on a Sunday,
+# which used to make every planned-request test fail when the suite ran on a Sunday.
+# These helpers anchor plan seeding to the current ISO week instead of the bare
+# ``today``, so tests pass on every day of the week.
+def plan_budget_day(today: date | None = None) -> date:
+    """A day guaranteed inside the Mon–Sat plan week (where weekly budget is summed).
+
+    Equal to ``today`` on Mon–Sat, and the current ISO week's Saturday on Sunday
+    (when ``today`` falls outside the plan window). Seeding a plan here gives the
+    weekly gate budget every day, and — because it coincides with ``today`` Mon–Sat —
+    leaves per-day weekly totals identical to the old ``today``-based seeds.
+    """
+    today = today or datetime.now(UTC).date()
+    return today if today.weekday() < 6 else week_start(today) + timedelta(days=5)
+
+
+def plan_seed_dates(today: date | None = None) -> list[date]:
+    """Dates to seed a PN's daily plan on so a request is BOTH planned-today
+    (``is_planned``) and has weekly budget.
+
+    Mon–Sat: just ``today``. Sunday: ``today`` (so the is_planned check still sees a
+    plan for the real today) plus the week's Saturday (so the weekly window has the
+    budget). The extra Sunday row never inflates weekly totals — Sunday is outside the
+    Mon–Sat sum — so weekly figures match the old ``today`` seeds exactly.
+    """
+    today = today or datetime.now(UTC).date()
+    return sorted({today, plan_budget_day(today)})
 
 _engine = create_engine(
     "sqlite://",

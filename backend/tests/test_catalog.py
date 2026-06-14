@@ -13,7 +13,12 @@ from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from tests.conftest import TEST_PASSWORD, _TestingSession, access_token
+from tests.conftest import (
+    TEST_PASSWORD,
+    _TestingSession,
+    access_token,
+    plan_seed_dates,
+)
 
 
 def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
@@ -132,22 +137,19 @@ def test_daily_plan_today_computes_weekly_remaining(client, seed_users, catalog)
 
     db = _TestingSession()
     try:
-        today = datetime.now(UTC).date()
-        # Plan: M1 needs 100, M2 needs 50.
+        # Plan: M1 needs 100, M2 needs 50. Seed today (for qty_planned_today) plus an
+        # in-window day (for qty_weekly_total) so figures hold on Sundays too. The
+        # Sunday-only row never inflates the weekly total (Sunday is outside Mon–Sat).
         db.add_all(
             [
                 DailyPlan(
-                    plan_date=today,
+                    plan_date=plan_date,
                     production_line_id=line_id,
-                    material_code="M1",
-                    qty_needed_today=100,
-                ),
-                DailyPlan(
-                    plan_date=today,
-                    production_line_id=line_id,
-                    material_code="M2",
-                    qty_needed_today=50,
-                ),
+                    material_code=code,
+                    qty_needed_today=qty,
+                )
+                for code, qty in (("M1", 100), ("M2", 50))
+                for plan_date in plan_seed_dates()
             ]
         )
         requester = User(
@@ -290,15 +292,20 @@ def test_part_number_materials_weekly_no_stock(client, seed_users, catalog):
 
     db = _TestingSession()
     try:
-        today = datetime.now(UTC).date()
-        db.add(
-            DailyPlan(
-                plan_date=today,
-                production_line_id=line_id,
-                part_number_id=pn,
-                material_code="M1",
-                qty_needed_today=100,
-            )
+        # Seed today (for qty_planned_today) plus an in-window day (for qty_weekly_total)
+        # so the figures hold on Sundays too. The Sunday-only row never inflates the
+        # weekly total — Sunday is outside the Mon–Sat plan window.
+        db.add_all(
+            [
+                DailyPlan(
+                    plan_date=plan_date,
+                    production_line_id=line_id,
+                    part_number_id=pn,
+                    material_code="M1",
+                    qty_needed_today=100,
+                )
+                for plan_date in plan_seed_dates()
+            ]
         )
         db.commit()
     finally:

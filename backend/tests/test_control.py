@@ -8,7 +8,7 @@ from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from tests.conftest import _TestingSession, access_token
+from tests.conftest import _TestingSession, access_token, plan_budget_day
 
 
 def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
@@ -19,7 +19,9 @@ def _seed_week(catalog) -> None:
     """Plan M1 weekly=100 but request 120 (OVER); plan M2 weekly=50, request 50 (AT_LIMIT)."""
     db = _TestingSession()
     try:
-        today = datetime.now(UTC).date()
+        # An in-window day (Mon–Sat) so the weekly totals are 100/50 every day,
+        # including Sundays (when bare `today` is outside the plan week).
+        plan_day = plan_budget_day()
         line_id = catalog["line_active_id"]
         pn = catalog["part_number_id"]
         tl_id = db.scalar(select(User.id).where(User.personnel_id == "5260"))
@@ -27,11 +29,11 @@ def _seed_week(catalog) -> None:
         db.add_all(
             [
                 DailyPlan(
-                    plan_date=today, production_line_id=line_id,
+                    plan_date=plan_day, production_line_id=line_id,
                     part_number_id=pn, material_code="M1", qty_needed_today=100,
                 ),
                 DailyPlan(
-                    plan_date=today, production_line_id=line_id,
+                    plan_date=plan_day, production_line_id=line_id,
                     part_number_id=pn, material_code="M2", qty_needed_today=50,
                 ),
             ]
@@ -94,7 +96,7 @@ def test_freeze_blocks_team_leader_request(client, seed_users, catalog, make_use
     try:
         db.add(
             DailyPlan(
-                plan_date=datetime.now(UTC).date(), production_line_id=line_id,
+                plan_date=plan_budget_day(), production_line_id=line_id,
                 part_number_id=pn, material_code="M1", qty_needed_today=100,
             )
         )

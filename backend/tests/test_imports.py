@@ -10,7 +10,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from sqlalchemy import select
 
-from tests.conftest import _TestingSession, access_token
+from tests.conftest import _TestingSession, access_token, plan_budget_day
 
 
 def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
@@ -213,14 +213,14 @@ def _seed_consumption(catalog) -> None:
     """Plan M1 weekly=100, feed 30 of it this week (UNDER); plan nothing for M2."""
     db = _TestingSession()
     try:
-        today = datetime.now(UTC).date()
         line_id = catalog["line_active_id"]
         pn = catalog["part_number_id"]
         tl_id = db.scalar(select(User.id).where(User.personnel_id == "5260"))
 
         db.add(
             DailyPlan(
-                plan_date=today, production_line_id=line_id,
+                # In-window day so the weekly planned total is 100 every day (Sundays too).
+                plan_date=plan_budget_day(), production_line_id=line_id,
                 part_number_id=pn, material_code="M1", qty_needed_today=100,
             )
         )

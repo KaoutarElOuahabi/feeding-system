@@ -11,7 +11,12 @@ from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from tests.conftest import _TestingSession, access_token
+from tests.conftest import (
+    _TestingSession,
+    access_token,
+    plan_budget_day,
+    plan_seed_dates,
+)
 
 
 def _auth(client: TestClient, personnel_id: str = "5260") -> dict[str, str]:
@@ -26,7 +31,9 @@ def _add_daily_plan(
     try:
         db.add(
             DailyPlan(
-                plan_date=plan_date or datetime.now(UTC).date(),
+                # Default to an in-window day (Mon–Sat) so the weekly gate has budget
+                # even when the suite runs on a Sunday.
+                plan_date=plan_date or plan_budget_day(),
                 production_line_id=line_id,
                 material_code=material_code,
                 qty_needed_today=qty,
@@ -41,26 +48,28 @@ def _ensure_pn_plan(catalog, materials=("M1", "M2"), qty: float = 1000) -> None:
     """Per-PN plan rows so the catalog part number has weekly quantity to request."""
     db = _TestingSession()
     try:
-        today = datetime.now(UTC).date()
+        # Seed today (for the is_planned check) plus an in-window day (for the weekly
+        # budget) so a planned PN request works on every day of the week, Sundays too.
         for mc in materials:
-            exists = db.scalar(
-                select(DailyPlan).where(
-                    DailyPlan.plan_date == today,
-                    DailyPlan.production_line_id == catalog["line_active_id"],
-                    DailyPlan.part_number_id == catalog["part_number_id"],
-                    DailyPlan.material_code == mc,
-                )
-            )
-            if exists is None:
-                db.add(
-                    DailyPlan(
-                        plan_date=today,
-                        production_line_id=catalog["line_active_id"],
-                        part_number_id=catalog["part_number_id"],
-                        material_code=mc,
-                        qty_needed_today=qty,
+            for plan_date in plan_seed_dates():
+                exists = db.scalar(
+                    select(DailyPlan).where(
+                        DailyPlan.plan_date == plan_date,
+                        DailyPlan.production_line_id == catalog["line_active_id"],
+                        DailyPlan.part_number_id == catalog["part_number_id"],
+                        DailyPlan.material_code == mc,
                     )
                 )
+                if exists is None:
+                    db.add(
+                        DailyPlan(
+                            plan_date=plan_date,
+                            production_line_id=catalog["line_active_id"],
+                            part_number_id=catalog["part_number_id"],
+                            material_code=mc,
+                            qty_needed_today=qty,
+                        )
+                    )
         db.commit()
     finally:
         db.close()

@@ -16,7 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import create_engine, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from tests.conftest import _TestingSession, access_token
+from tests.conftest import _TestingSession, access_token, plan_seed_dates
 
 
 def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
@@ -24,20 +24,21 @@ def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
 
 
 def _create_request_as_tl(client, catalog, materials, qty: float = 1):
-    # Per-PN plan so the weekly gate lets these materials through.
+    # Per-PN plan so the weekly gate lets these materials through. Seed today (for
+    # is_planned) plus an in-window day (for weekly budget) so it works on Sundays too.
     db = _TestingSession()
     try:
-        today = datetime.now(UTC).date()
         for code in materials:
-            db.add(
-                DailyPlan(
-                    plan_date=today,
-                    production_line_id=catalog["line_active_id"],
-                    part_number_id=catalog["part_number_id"],
-                    material_code=code,
-                    qty_needed_today=1000,
+            for plan_date in plan_seed_dates():
+                db.add(
+                    DailyPlan(
+                        plan_date=plan_date,
+                        production_line_id=catalog["line_active_id"],
+                        part_number_id=catalog["part_number_id"],
+                        material_code=code,
+                        qty_needed_today=1000,
+                    )
                 )
-            )
         db.commit()
     finally:
         db.close()
