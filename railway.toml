@@ -1,10 +1,7 @@
 [build]
 builder = "nixpacks"
-buildCommand = "cd frontend && npm install && npm run build && cd ../backend && pip install -r requirements.txt"
+buildCommand = "npm install --prefix frontend && npm run build --prefix frontend && pip install -r backend/requirements.txt"
 
 [deploy]
-startCommand = "cd backend && bash start.sh"
+startCommand = "bash backend/start.sh"
 healthcheckPath = "/health"
-
-[nixpacks]
-providers = ["node", "python"]
