@@ -2,8 +2,12 @@
 consistent error handling.
 """
 
+from pathlib import Path
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
 from slowapi.middleware import SlowAPIMiddleware
 
 from app.core.config import settings
@@ -68,6 +72,25 @@ def create_app() -> FastAPI:
     app.include_router(control.router)
     app.include_router(imports.router)
     app.include_router(stock.router)
+
+    # Serve the built React SPA (frontend/dist) as static files at "/". The Vite
+    # build emits index.html plus a hashed /assets bundle, so we mount the assets
+    # directory and serve index.html at the root. We deliberately avoid a greedy
+    # mount at "/" (it would shadow any route and swallow unknown API paths,
+    # breaking the consistent JSON 404 shape). Guarded on existence so the app
+    # still boots in test/CI environments where the frontend hasn't been built;
+    # the path is resolved relative to this file, so it works regardless of the
+    # process working directory.
+    frontend_dist = Path(__file__).resolve().parents[2] / "frontend" / "dist"
+    assets_dir = frontend_dist / "assets"
+    index_html = frontend_dist / "index.html"
+    if assets_dir.is_dir():
+        app.mount("/assets", StaticFiles(directory=assets_dir), name="assets")
+    if index_html.is_file():
+
+        @app.get("/", include_in_schema=False)
+        def serve_spa() -> FileResponse:
+            return FileResponse(index_html)
 
     return app
 
