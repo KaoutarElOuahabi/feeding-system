@@ -123,6 +123,9 @@ export interface RequestLine {
   created_at: string;
 }
 
+// Procurement gate for an unplanned request (null for planned requests).
+export type UnplannedStatus = 'PENDING' | 'APPROVED' | 'REJECTED';
+
 export interface ProductionRequest {
   id: number;
   production_line_id: number;
@@ -130,6 +133,9 @@ export interface ProductionRequest {
   requested_by: number;
   note: string | null;
   is_planned: boolean; // false = unplanned request (PN not in today's plan)
+  unplanned_status: UnplannedStatus | null; // procurement gate (unplanned only)
+  approved_at: string | null;
+  rejected_reason: string | null;
   created_at: string;
   lines: RequestLine[];
 }
@@ -167,6 +173,11 @@ export interface WarehouseQueueItem {
   requested_by_personnel_id: string;
   status: RequestLineStatus;
   is_planned: boolean; // false = unplanned request (PN not in today's plan)
+  // Procurement gate for unplanned rows: PENDING (locked), APPROVED (feedable,
+  // timer from approved_at), REJECTED (greyed, with reason). Null for planned rows.
+  unplanned_status: UnplannedStatus | null;
+  approved_at: string | null;
+  rejected_reason: string | null;
 }
 
 // Scan one HU box. Material/qty/bin are read from stock by HU on the backend.

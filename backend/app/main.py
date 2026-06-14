@@ -23,6 +23,7 @@ from app.routers import (
     procurement,
     requests,
     stock,
+    unplanned,
     users,
     warehouse,
 )
@@ -60,6 +61,7 @@ def create_app() -> FastAPI:
     app.include_router(materials.router)
     app.include_router(daily_plan.router)
     app.include_router(requests.router)
+    app.include_router(unplanned.router)
     app.include_router(warehouse.router)
     app.include_router(admin.router)
     app.include_router(procurement.router)

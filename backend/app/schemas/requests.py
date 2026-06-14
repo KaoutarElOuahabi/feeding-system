@@ -2,9 +2,13 @@
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from app.models.requests import RequestLineStatus
+from app.models.requests import (
+    UNPLANNED_REJECT_REASONS,
+    RequestLineStatus,
+    UnplannedStatus,
+)
 
 
 class RequestLineCreate(BaseModel):
@@ -45,5 +49,25 @@ class RequestRead(BaseModel):
     requested_by: int
     note: str | None
     is_planned: bool  # False = unplanned request (PN not in today's plan)
+    # Procurement gate (unplanned requests only): PENDING / APPROVED / REJECTED, with
+    # the reason when rejected — so the team leader sees the outcome on My Requests.
+    unplanned_status: UnplannedStatus | None = None
+    approved_at: datetime | None = None
+    rejected_reason: str | None = None
     created_at: datetime
     lines: list[RequestLineRead]
+
+
+class UnplannedReject(BaseModel):
+    """Procurement's reason for rejecting an unplanned request (constrained list)."""
+
+    reason: str = Field(..., min_length=1, max_length=40)
+
+    @field_validator("reason")
+    @classmethod
+    def _known_reason(cls, v: str) -> str:
+        if v not in UNPLANNED_REJECT_REASONS:
+            raise ValueError(
+                f"reason must be one of: {', '.join(UNPLANNED_REJECT_REASONS)}"
+            )
+        return v

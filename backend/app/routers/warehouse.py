@@ -24,6 +24,9 @@ from app.schemas.warehouse import (
 from app.services import warehouse as warehouse_service
 
 require_logistics = require_role("logistics")
+# Reading the queue is also allowed for procurement/admin so they can see and act
+# on the Unplanned tab (approve/reject). Feeding (scan/manual/done) stays logistics.
+require_queue_read = require_role("logistics", "procurement", "admin")
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 
@@ -33,7 +36,7 @@ def get_queue(
     line_id: int | None = None,
     status: str = "OPEN",  # one of the line statuses, or "OPEN" = SENT + IN_PROGRESS
     planned: bool | None = None,  # True = planned board, False = Unplanned view, None = both
-    current_user: User = Depends(require_logistics),
+    current_user: User = Depends(require_queue_read),
     db: Session = Depends(get_db),
 ) -> list[WarehouseQueueItem]:
     return warehouse_service.get_queue(db, line_id, status, planned)

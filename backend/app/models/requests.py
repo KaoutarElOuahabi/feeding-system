@@ -39,6 +39,24 @@ class RequestLineStatus(StrEnum):
     CANCELLED = "CANCELLED"
 
 
+class UnplannedStatus(StrEnum):
+    """Procurement gate for an UNPLANNED request (only set when is_planned=False).
+
+    An unplanned request is born PENDING and is invisible-to-feed: the warehouse
+    cannot scan it until procurement APPROVES it (which starts its feeding timer),
+    or it is REJECTED with a reason and greyed out. Planned requests never carry
+    this field — they go straight to the warehouse queue.
+    """
+
+    PENDING = "PENDING"
+    APPROVED = "APPROVED"
+    REJECTED = "REJECTED"
+
+
+# Reasons procurement may give when rejecting an unplanned request (UI dropdown).
+UNPLANNED_REJECT_REASONS = ("Not needed", "No stock", "Wrong request", "Other")
+
+
 class Request(Base):
     __tablename__ = "requests"
 
@@ -58,6 +76,16 @@ class Request(Base):
     is_planned: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=text("1")
     )
+    # Procurement gate for UNPLANNED requests (PENDING/APPROVED/REJECTED). NULL for
+    # planned requests — they never need approval. See ``UnplannedStatus``.
+    unplanned_status: Mapped[str | None] = mapped_column(String(15))
+    # When procurement approved the unplanned request — the feeding timer starts here
+    # (not at created_at), since the warehouse couldn't act on it before approval.
+    approved_at: Mapped[datetime | None] = mapped_column(DateTime)
+    # Reason an unplanned request was rejected (one of UNPLANNED_REJECT_REASONS).
+    rejected_reason: Mapped[str | None] = mapped_column(String(40))
+    # Procurement user who approved/rejected (audit).
+    decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
 
     lines: Mapped[list["RequestLine"]] = relationship(
         back_populates="request",

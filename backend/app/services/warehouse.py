@@ -13,13 +13,19 @@ from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
 
 from fastapi import HTTPException, status
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, case, func, or_, select, update
 from sqlalchemy.orm import Session
 
 from app.core.dates import plan_week_range
 from app.models.feed_history import FeedHistory
 from app.models.master_data import DailyPlan, Material, PartNumber, ProductionLine
-from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
+from app.models.requests import (
+    Request,
+    RequestLine,
+    RequestLineStatus,
+    Scan,
+    UnplannedStatus,
+)
 from app.models.stock import Stock
 from app.models.users import User
 from app.schemas.warehouse import (
@@ -52,6 +58,33 @@ _HISTORY_STATUSES = (
 def _utcnow_naive() -> datetime:
     # Naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+# A line is feedable when its request is planned, or unplanned-and-APPROVED. A
+# pending or rejected unplanned request is locked to the warehouse. Used both as a
+# SQL clause (queries that join Request) and via _require_feedable for a specific line.
+_FEEDABLE_CLAUSE = or_(
+    Request.is_planned.is_(True),
+    Request.unplanned_status == UnplannedStatus.APPROVED,
+)
+
+
+def _require_feedable(db: Session, line: RequestLine) -> None:
+    """Block feeding a line whose unplanned request isn't procurement-approved yet."""
+    request = db.get(Request, line.request_id)
+    if request is None or request.is_planned:
+        return
+    if request.unplanned_status == UnplannedStatus.APPROVED:
+        return
+    if request.unplanned_status == UnplannedStatus.REJECTED:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "This unplanned request was rejected by procurement and can't be fed.",
+        )
+    raise HTTPException(
+        status.HTTP_409_CONFLICT,
+        "This unplanned request is waiting for procurement approval.",
+    )
 
 
 def _fifo_key(batch: str | None) -> tuple[int, int, str]:
@@ -154,6 +187,9 @@ def get_queue(
             User.personnel_id.label("requested_by_personnel_id"),
             RequestLine.status.label("status"),
             Request.is_planned.label("is_planned"),
+            Request.unplanned_status.label("unplanned_status"),
+            Request.approved_at.label("approved_at"),
+            Request.rejected_reason.label("rejected_reason"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .join(ProductionLine, ProductionLine.id == Request.production_line_id)
@@ -207,6 +243,9 @@ def get_queue(
             requested_by_personnel_id=row.requested_by_personnel_id,
             status=row.status,
             is_planned=row.is_planned,
+            unplanned_status=row.unplanned_status,
+            approved_at=row.approved_at,
+            rejected_reason=row.rejected_reason,
         )
         for row in rows
     ]
@@ -253,12 +292,15 @@ def scan_hu(
         )
 
     # The line to feed: oldest open line for this material (optionally on a line).
+    # Unplanned requests still awaiting (or refused) procurement approval are NOT
+    # feedable, so they're excluded here — the box feeds the next eligible line.
     target_stmt = (
         select(RequestLine.id)
         .join(Request, Request.id == RequestLine.request_id)
         .where(
             RequestLine.material_code == material_code,
             RequestLine.status.in_(_OPEN_STATUSES),
+            _FEEDABLE_CLAUSE,
         )
         .order_by(Request.created_at, RequestLine.id)
         .limit(1)
@@ -381,6 +423,7 @@ def add_manual_box(
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"Cannot feed a {line.status} line"
         )
+    _require_feedable(db, line)  # unplanned must be procurement-approved first
 
     # Over-feed guard (same rule as scan_hu): never feed more than still needed.
     remaining_needed = float(line.quantity) - float(line.qty_fed)
@@ -528,6 +571,7 @@ def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"Cannot mark a {line.status} line done"
         )
+    _require_feedable(db, line)  # a locked unplanned line can't be closed either
     line.status = RequestLineStatus.DONE
     _freeze_feed_history(db, line, user)
     db.commit()

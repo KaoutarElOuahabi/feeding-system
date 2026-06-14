@@ -611,8 +611,15 @@ def test_feed_history_forbidden_for_team_leader(client, seed_users, catalog):
 
 
 # --- V1 Step 6: unplanned requests route to their own queue ------------------
-def _create_unplanned_request(client, catalog, material: str, qty: float = 1) -> int:
-    """POST a request on the catalog PN with NO plan today -> unplanned. Returns line id."""
+def _create_unplanned_request(
+    client, catalog, material: str, qty: float = 1, approve: bool = True
+) -> int:
+    """POST a request on the catalog PN with NO plan today -> unplanned. Returns line id.
+
+    Unplanned requests start PENDING and are locked to the warehouse; by default we
+    approve it (admin has the procurement role) so it is feedable, matching the real
+    flow. Pass approve=False to leave it PENDING/locked.
+    """
     body = {
         "production_line_id": catalog["line_active_id"],
         "part_number_id": catalog["part_number_id"],
@@ -621,6 +628,11 @@ def _create_unplanned_request(client, catalog, material: str, qty: float = 1) ->
     r = client.post("/requests", json=body, headers=_auth(client, "5260"))
     assert r.status_code == 201, r.text
     assert r.json()["is_planned"] is False
+    if approve:
+        approved = client.patch(
+            f"/unplanned-requests/{r.json()['id']}/approve", headers=_auth(client, "1000")
+        )
+        assert approved.status_code == 200, approved.text
     return r.json()["lines"][0]["id"]
 
 

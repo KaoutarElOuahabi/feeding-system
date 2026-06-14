@@ -27,7 +27,19 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
-import type { ProductionRequest, RequestLine, RequestLineStatus } from '../api/types';
+import type {
+  ProductionRequest,
+  RequestLine,
+  RequestLineStatus,
+  UnplannedStatus,
+} from '../api/types';
+
+// Procurement gate shown for unplanned requests (planned requests don't have one).
+const UNPLANNED_CHIP: Record<UnplannedStatus, { label: string; color: ChipProps['color'] }> = {
+  PENDING: { label: 'Awaiting approval', color: 'warning' },
+  APPROVED: { label: 'Approved', color: 'success' },
+  REJECTED: { label: 'Rejected', color: 'error' },
+};
 
 const REFRESH_INTERVAL_MS = 10_000;
 
@@ -51,6 +63,9 @@ const STATUS_CHIP: Record<RequestLineStatus, { label: string; color: ChipProps['
 interface Row {
   line: RequestLine;
   requestedAt: string;
+  isPlanned: boolean;
+  unplannedStatus: UnplannedStatus | null;
+  rejectedReason: string | null;
 }
 
 function formatTimestamp(iso: string): string {
@@ -89,7 +104,13 @@ export function ProductionRequests() {
     for (const request of data) {
       for (const line of request.lines) {
         if (filter !== 'ALL' && line.status !== filter) continue;
-        result.push({ line, requestedAt: request.created_at });
+        result.push({
+          line,
+          requestedAt: request.created_at,
+          isPlanned: request.is_planned,
+          unplannedStatus: request.unplanned_status,
+          rejectedReason: request.rejected_reason,
+        });
       }
     }
     return result;
@@ -195,16 +216,33 @@ export function ProductionRequests() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map(({ line, requestedAt }) => {
+                {rows.map(({ line, requestedAt, isPlanned, unplannedStatus, rejectedReason }) => {
                   const chip = STATUS_CHIP[line.status];
                   const isRowPending = pendingLineId === line.id;
+                  // Unplanned requests carry a procurement result the team leader should see.
+                  const approval =
+                    !isPlanned && unplannedStatus ? UNPLANNED_CHIP[unplannedStatus] : null;
                   return (
                     <TableRow key={line.id} hover>
                       <TableCell>{line.material_code}</TableCell>
                       <TableCell align="right">{line.quantity}</TableCell>
                       <TableCell align="right">{line.qty_fed}</TableCell>
                       <TableCell>
-                        <Chip size="small" label={chip.label} color={chip.color} />
+                        <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
+                          <Chip size="small" label={chip.label} color={chip.color} />
+                          {approval && (
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              color={approval.color}
+                              label={
+                                unplannedStatus === 'REJECTED' && rejectedReason
+                                  ? `${approval.label} · ${rejectedReason}`
+                                  : approval.label
+                              }
+                            />
+                          )}
+                        </Stack>
                       </TableCell>
                       <TableCell>{formatTimestamp(requestedAt)}</TableCell>
                       <TableCell align="right">

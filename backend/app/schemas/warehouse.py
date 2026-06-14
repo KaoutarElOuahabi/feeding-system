@@ -33,6 +33,12 @@ class WarehouseQueueItem(BaseModel):
     # False = unplanned request (PN not in today's plan): shown only on the
     # warehouse's Unplanned view, never the planned board/queue.
     is_planned: bool = True
+    # Procurement gate for unplanned rows: PENDING (locked, "Waiting procurement"),
+    # APPROVED (feedable, timer from approved_at) or REJECTED (greyed, with reason).
+    # NULL for planned rows. The warehouse uses this to lock/unlock the scan action.
+    unplanned_status: str | None = None
+    approved_at: datetime | None = None
+    rejected_reason: str | None = None
 
 
 class ScanRequest(BaseModel):

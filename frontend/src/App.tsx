@@ -59,7 +59,7 @@ export default function App() {
         <Route
           path="/unplanned"
           element={
-            <ProtectedRoute allowedRoles={['logistics']}>
+            <ProtectedRoute allowedRoles={['logistics', 'procurement', 'admin']}>
               <ComingRequests planned={false} />
             </ProtectedRoute>
           }

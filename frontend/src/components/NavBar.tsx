@@ -38,6 +38,7 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   ],
   procurement: [
     { label: 'Approvals', path: '/procurement/approvals' },
+    { label: 'Unplanned', path: '/unplanned' },
     { label: 'Control List', path: '/control' },
     { label: 'Freeze Materials', path: '/freeze-materials' },
     { label: 'Stock History', path: '/stock-history' },

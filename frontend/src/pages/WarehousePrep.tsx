@@ -469,14 +469,23 @@ export function WarehousePrep() {
                 {rows.map((item) => {
                   const chip = STATUS_CHIP[item.status];
                   const isOpen = expanded.has(item.request_line_id);
-                  const canEdit = OPEN_STATUSES.includes(item.status);
+                  // An unplanned request is locked to the warehouse until procurement
+                  // approves it: PENDING shows "Waiting procurement", REJECTED is greyed.
+                  // Either way it can't be fed (canEdit gates every feed action below).
+                  const pending = !item.is_planned && item.unplanned_status === 'PENDING';
+                  const rejected = !item.is_planned && item.unplanned_status === 'REJECTED';
+                  const locked = pending || rejected;
+                  const canEdit = OPEN_STATUSES.includes(item.status) && !locked;
                   const pct =
                     item.qty_requested > 0
                       ? Math.min(100, (item.qty_fed / item.qty_requested) * 100)
                       : 0;
                   return (
                     <Fragment key={item.request_line_id}>
-                      <TableRow hover>
+                      <TableRow
+                        hover
+                        sx={rejected ? { opacity: 0.55 } : undefined}
+                      >
                         <TableCell>
                           <IconButton
                             size="small"
@@ -504,9 +513,21 @@ export function WarehousePrep() {
                         </TableCell>
                         <TableCell align="right">
                           {(() => {
+                            // Unplanned requests have no plan-today/week figures — show an
+                            // "Unplanned" badge instead of a misleading "—". Planned rows
+                            // show only the figures that exist, never a bare dash.
+                            const isUnplanned = !item.is_planned;
                             const overPlan =
+                              !isUnplanned &&
                               item.qty_weekly_total != null &&
                               item.qty_requested > item.qty_weekly_total;
+                            const planParts: string[] = [];
+                            if (item.qty_planned_today != null) {
+                              planParts.push(`plan today ${item.qty_planned_today}`);
+                            }
+                            if (item.qty_weekly_total != null) {
+                              planParts.push(`week ${item.qty_weekly_total}`);
+                            }
                             return (
                               <>
                                 <Typography
@@ -516,17 +537,26 @@ export function WarehousePrep() {
                                 >
                                   {item.qty_requested}
                                 </Typography>
-                                {(item.qty_planned_today != null ||
-                                  item.qty_weekly_total != null) && (
-                                  <Typography
-                                    variant="caption"
-                                    display="block"
-                                    color={overPlan ? 'error.main' : 'text.secondary'}
-                                  >
-                                    plan today {item.qty_planned_today ?? '—'} · week{' '}
-                                    {item.qty_weekly_total ?? '—'}
-                                    {overPlan ? ' ⚠' : ''}
-                                  </Typography>
+                                {isUnplanned ? (
+                                  <Box sx={{ mt: 0.5 }}>
+                                    <Chip
+                                      size="small"
+                                      color="warning"
+                                      variant="outlined"
+                                      label="Unplanned"
+                                    />
+                                  </Box>
+                                ) : (
+                                  planParts.length > 0 && (
+                                    <Typography
+                                      variant="caption"
+                                      display="block"
+                                      color={overPlan ? 'error.main' : 'text.secondary'}
+                                    >
+                                      {planParts.join(' · ')}
+                                      {overPlan ? ' ⚠' : ''}
+                                    </Typography>
+                                  )
                                 )}
                               </>
                             );
@@ -545,7 +575,17 @@ export function WarehousePrep() {
                         </TableCell>
                         <TableCell align="right">{item.qty_in_stock}</TableCell>
                         <TableCell>
-                          <Chip size="small" label={chip.label} color={chip.color} />
+                          {pending ? (
+                            <Chip size="small" color="warning" label="Waiting procurement" />
+                          ) : rejected ? (
+                            <Chip
+                              size="small"
+                              variant="outlined"
+                              label={`Rejected${item.rejected_reason ? ` · ${item.rejected_reason}` : ''}`}
+                            />
+                          ) : (
+                            <Chip size="small" label={chip.label} color={chip.color} />
+                          )}
                         </TableCell>
                         <TableCell>
                           <Typography variant="body2">{item.requested_by_name}</Typography>
