@@ -5,3 +5,6 @@ buildCommand = "cd frontend && npm install && npm run build && cd ../backend && 
 [deploy]
 startCommand = "cd backend && bash start.sh"
 healthcheckPath = "/health"
+
+[nixpacks]
+providers = ["node", "python"]
