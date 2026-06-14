@@ -266,7 +266,7 @@ def upsert_plan(conn: Connection, daily_df: pd.DataFrame, bom_df: pd.DataFrame) 
         line_ids[line_name] = _get_or_create_id(
             conn,
             "SELECT id FROM production_lines WHERE name = :n",
-            "INSERT INTO production_lines (name, is_active) VALUES (:n, 1)",
+            "INSERT INTO production_lines (name, is_active) VALUES (:n, true)",
             {"n": line_name},
         )
 
