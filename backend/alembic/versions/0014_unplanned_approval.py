@@ -4,7 +4,7 @@ Adds the procurement gate for UNPLANNED requests: ``unplanned_status``
 (PENDING/APPROVED/REJECTED), ``approved_at`` (when feeding may start),
 ``rejected_reason`` and ``decided_by``. Planned requests leave these NULL.
 
-Existing unplanned rows (is_planned=0) were already feedable under the old
+Existing unplanned rows (is_planned=false) were already feedable under the old
 behaviour, so they are back-filled to APPROVED to preserve it; new unplanned
 requests are created PENDING by the app and locked until procurement approves.
 
@@ -37,7 +37,7 @@ def upgrade() -> None:
     # feedable, so mark them APPROVED. Planned rows stay NULL.
     op.execute(
         "UPDATE requests SET unplanned_status = 'APPROVED' "
-        "WHERE is_planned = 0 AND unplanned_status IS NULL"
+        "WHERE is_planned = false AND unplanned_status IS NULL"
     )
 
 
