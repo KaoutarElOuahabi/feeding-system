@@ -1,9 +1,11 @@
 import { useState } from 'react';
 import type { MouseEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
+import { useQuery } from '@tanstack/react-query';
 import {
   AppBar,
   Avatar,
+  Badge,
   Box,
   IconButton,
   Menu,
@@ -15,9 +17,13 @@ import {
   Typography,
 } from '@mui/material';
 
-import type { Role } from '../api/types';
+import { apiClient } from '../api/client';
+import type { Role, WarehouseQueueItem } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { roleLabel } from '../auth/roles';
+
+// Keep the Unplanned badge in step with the live board (same cadence).
+const UNPLANNED_REFRESH_MS = 5_000;
 
 const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   team_leader: [
@@ -33,16 +39,19 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   procurement: [
     { label: 'Approvals', path: '/procurement/approvals' },
     { label: 'Control List', path: '/control' },
+    { label: 'Freeze Materials', path: '/freeze-materials' },
     { label: 'Stock History', path: '/stock-history' },
   ],
   planner: [
     { label: 'Import', path: '/import' },
+    { label: 'Freeze Materials', path: '/freeze-materials' },
     { label: 'Stock History', path: '/stock-history' },
   ],
   manager: [],
   admin: [
     { label: 'Users', path: '/admin/users' },
     { label: 'Control List', path: '/control' },
+    { label: 'Freeze Materials', path: '/freeze-materials' },
     { label: 'Import', path: '/import' },
     { label: 'Stock History', path: '/stock-history' },
   ],
@@ -63,6 +72,22 @@ export function NavBar() {
   const navigate = useNavigate();
   const location = useLocation();
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+
+  // Live count of OPEN unplanned requests, so the warehouse sees "Unplanned (2)"
+  // on the nav even while watching the Planned board. Polls in the background.
+  const unplannedQuery = useQuery({
+    queryKey: ['unplanned-open-count'],
+    enabled: user?.role === 'logistics',
+    refetchInterval: UNPLANNED_REFRESH_MS,
+    refetchIntervalInBackground: true,
+    queryFn: async () => {
+      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/queue', {
+        params: { status: 'OPEN', planned: false },
+      });
+      return data.length;
+    },
+  });
+  const unplannedCount = unplannedQuery.data ?? 0;
 
   if (!user) {
     return null;
@@ -92,7 +117,24 @@ export function NavBar() {
               TabIndicatorProps={{ style: { backgroundColor: '#ffffff' } }}
             >
               {items.map((item) => (
-                <Tab key={item.path} label={item.label} value={item.path} />
+                <Tab
+                  key={item.path}
+                  value={item.path}
+                  label={
+                    item.path === '/unplanned' ? (
+                      <Badge
+                        color="error"
+                        badgeContent={unplannedCount}
+                        max={99}
+                        sx={{ '& .MuiBadge-badge': { right: -6, top: 2 } }}
+                      >
+                        {item.label}
+                      </Badge>
+                    ) : (
+                      item.label
+                    )
+                  }
+                />
               ))}
             </Tabs>
           )}

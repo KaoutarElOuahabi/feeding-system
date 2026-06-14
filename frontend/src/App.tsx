@@ -5,6 +5,7 @@ import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AdminUsers } from './pages/AdminUsers';
 import { ComingRequests } from './pages/ComingRequests';
 import { ControlList } from './pages/ControlList';
+import { FreezeMaterials } from './pages/FreezeMaterials';
 import { History } from './pages/History';
 import { Home } from './pages/Home';
 import { ImportPage } from './pages/ImportPage';
@@ -92,6 +93,14 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ControlList />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/freeze-materials"
+          element={
+            <ProtectedRoute allowedRoles={['procurement', 'planner', 'admin']}>
+              <FreezeMaterials />
             </ProtectedRoute>
           }
         />

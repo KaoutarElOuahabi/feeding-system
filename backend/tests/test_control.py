@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 
-from app.models.master_data import DailyPlan
+from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
@@ -120,9 +120,132 @@ def test_freeze_blocks_team_leader_request(client, seed_users, catalog, make_use
         headers=_auth(client, "5260"),
     )
     assert blocked.status_code == 400
-    assert "Weekly quantity reached" in blocked.json()["detail"]
+    assert "frozen" in blocked.json()["detail"].lower()
+
+
+def test_freeze_blocks_unplanned_request(client, seed_users, catalog):
+    """Freeze is absolute: a frozen material blocks an UNPLANNED request too (V1 Step 7)."""
+    pn = catalog["part_number_id"]
+    line_id = catalog["line_active_id"]
+
+    # Assign the team leader; add NO plan today -> any request for this PN is unplanned.
+    db = _TestingSession()
+    try:
+        tl_id = db.scalar(select(User.id).where(User.personnel_id == "5260"))
+        db.add(UserLine(user_id=tl_id, line_id=line_id))
+        db.commit()
+    finally:
+        db.close()
+
+    # Freeze M1 across every PN that uses it.
+    client.post(
+        "/control/material-freeze",
+        json={"material_code": "M1", "frozen": True},
+        headers=_auth(client, "1000"),
+    )
+
+    blocked = client.post(
+        "/requests",
+        json={
+            "production_line_id": line_id,
+            "part_number_id": pn,
+            "lines": [{"material_code": "M1", "quantity": 5}],
+        },
+        headers=_auth(client, "5260"),
+    )
+    assert blocked.status_code == 400
+    assert "frozen" in blocked.json()["detail"].lower()
 
 
 def test_control_requires_admin_or_procurement(client, seed_users, catalog):
     assert client.get("/control/materials", headers=_auth(client, "5260")).status_code == 403
     assert client.get("/control/materials", headers=_auth(client, "9001")).status_code == 403
+
+
+# --- V1 Step 7: freeze-by-material (procurement + planner) -------------------
+def _second_pn_using(material: str, line_name: str = "Line B") -> int:
+    """Add a second line + PN whose BOM also uses `material`. Returns the PN id."""
+    db = _TestingSession()
+    try:
+        line = ProductionLine(name=line_name, is_active=True)
+        db.add(line)
+        db.flush()
+        pn = PartNumber(part_number=f"PN-{line_name}", production_line_id=line.id)
+        db.add(pn)
+        db.flush()
+        db.add(Bom(part_number_id=pn.id, material_code=material, qty_per_unit=1))
+        db.commit()
+        return pn.id
+    finally:
+        db.close()
+
+
+def test_material_search_finds_bom_materials(client, seed_users, catalog, make_user):
+    make_user("8000", "planner")  # planner has access to the freeze-by-material page
+    rows = client.get("/control/material-search?q=M1", headers=_auth(client, "8000")).json()
+    assert any(r["material_code"] == "M1" for r in rows)
+
+
+def test_material_usage_lists_every_line_and_pn(client, seed_users, catalog):
+    other_pn = _second_pn_using("M1")
+    r = client.get("/control/material-usage?material_code=M1", headers=_auth(client, "1000"))
+    body = r.json()
+    assert body["material_code"] == "M1"
+    pn_ids = {u["part_number_id"] for u in body["usage"]}
+    assert {catalog["part_number_id"], other_pn} <= pn_ids
+    assert all(u["frozen"] is False for u in body["usage"])  # nothing frozen yet
+
+
+def test_freeze_material_everywhere_then_unfreeze(client, seed_users, catalog):
+    other_pn = _second_pn_using("M1")
+
+    frozen = client.post(
+        "/control/material-freeze",
+        json={"material_code": "M1", "frozen": True, "comment": "Shortage"},
+        headers=_auth(client, "1000"),
+    )
+    assert frozen.status_code == 200, frozen.text
+    by_pn = {u["part_number_id"]: u for u in frozen.json()["usage"]}
+    assert by_pn[catalog["part_number_id"]]["frozen"] is True
+    assert by_pn[other_pn]["frozen"] is True  # frozen on EVERY PN that uses it
+
+    released = client.post(
+        "/control/material-freeze",
+        json={"material_code": "M1", "frozen": False},
+        headers=_auth(client, "1000"),
+    )
+    assert all(u["frozen"] is False for u in released.json()["usage"])
+
+
+def test_freeze_material_specific_pn_only(client, seed_users, catalog):
+    other_pn = _second_pn_using("M1")
+    target = catalog["part_number_id"]
+
+    body = client.post(
+        "/control/material-freeze",
+        json={"material_code": "M1", "frozen": True, "part_number_id": target},
+        headers=_auth(client, "1000"),
+    ).json()
+    by_pn = {u["part_number_id"]: u for u in body["usage"]}
+    assert by_pn[target]["frozen"] is True
+    assert by_pn[other_pn]["frozen"] is False  # the other PN is untouched
+
+
+def test_freeze_material_rejects_pn_not_using_material(client, seed_users, catalog):
+    # PN-1 uses M1/M2, not a made-up code; ask to freeze a material it doesn't use.
+    r = client.post(
+        "/control/material-freeze",
+        json={"material_code": "M2", "frozen": True, "part_number_id": _second_pn_using("M1")},
+        headers=_auth(client, "1000"),
+    )
+    assert r.status_code == 400
+
+
+def test_freeze_by_material_planner_allowed_team_leader_forbidden(
+    client, seed_users, catalog, make_user
+):
+    make_user("8000", "planner")
+    url = "/control/material-usage?material_code=M1"
+    assert client.get(url, headers=_auth(client, "8000")).status_code == 200
+    # Team leader / logistics may not use the freeze-by-material endpoints.
+    assert client.get(url, headers=_auth(client, "5260")).status_code == 403

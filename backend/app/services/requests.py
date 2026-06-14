@@ -11,8 +11,14 @@ from fastapi import HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
-from app.core.dates import plan_week_range, request_week_range
-from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
+from app.core.dates import plan_week_range, request_week_range, week_start
+from app.models.master_data import (
+    Bom,
+    DailyPlan,
+    PartNumber,
+    ProductionLine,
+    WeeklyAdjustment,
+)
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
 from app.schemas.requests import RequestCreate, RequestLineCreate
@@ -25,6 +31,29 @@ _QTY_EPSILON = 1e-9
 def _utcnow_naive() -> datetime:
     # Store naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _frozen_materials(
+    db: Session, part_number_id: int, codes: set[str]
+) -> set[str]:
+    """Of the requested materials, which are frozen for this PN this week.
+
+    Freeze is absolute: a frozen (PN, material) is blocked for every request —
+    planned or unplanned — so this is checked before the (planned-only) weekly gate.
+    """
+    if not codes:
+        return set()
+    wk = week_start(datetime.now(UTC).date())
+    return set(
+        db.scalars(
+            select(WeeklyAdjustment.material_code).where(
+                WeeklyAdjustment.week_start == wk,
+                WeeklyAdjustment.part_number_id == part_number_id,
+                WeeklyAdjustment.material_code.in_(codes),
+                WeeklyAdjustment.frozen.is_(True),
+            )
+        ).all()
+    )
 
 
 def _pn_planned_today(db: Session, line_id: int, part_number_id: int) -> bool:
@@ -167,6 +196,18 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
                 f"Materials not in this part number's BOM: {', '.join(invalid)}",
+            )
+
+        # Freeze is absolute — a frozen (PN, material) is blocked for EVERY request,
+        # planned or unplanned. Checked before the (planned-only) weekly gate so the
+        # message is the same regardless of how the PN was reached.
+        frozen = _frozen_materials(
+            db, part.id, {ln.material_code for ln in payload.lines}
+        )
+        if frozen:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                f"This material is frozen and can't be requested: {', '.join(sorted(frozen))}",
             )
 
         # Unplanned PN = no daily_plan entry for today on this line. Such requests

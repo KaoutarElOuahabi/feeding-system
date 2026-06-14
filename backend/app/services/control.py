@@ -11,14 +11,28 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.core.dates import plan_week_range, request_week_range, week_start
-from app.models.master_data import DailyPlan, PartNumber, ProductionLine, WeeklyAdjustment
+from app.models.master_data import (
+    Bom,
+    DailyPlan,
+    Material,
+    PartNumber,
+    ProductionLine,
+    WeeklyAdjustment,
+)
 from app.models.requests import Request, RequestLine, RequestLineStatus
 from app.models.users import User
-from app.schemas.control import ControlMaterialRow, FreezeSet
+from app.schemas.control import (
+    ControlMaterialRow,
+    FreezeSet,
+    MaterialFreezeSet,
+    MaterialSearchRow,
+    MaterialUsage,
+    MaterialUsageRow,
+)
 from app.services import planning
 
 # "Near" the weekly plan = within this fraction of the total still remaining.
@@ -198,3 +212,132 @@ def set_freeze(db: Session, user: User, payload: FreezeSet) -> ControlMaterialRo
         frozen=row.frozen,
         flag=flag or "AT_LIMIT",
     )
+
+
+# --- Freeze-by-material (V1 Step 7) -----------------------------------------
+def search_materials(db: Session, q: str, limit: int = 30) -> list[MaterialSearchRow]:
+    """Raw materials (those used in some BOM) matching a code/description search."""
+    term = f"%{q.strip()}%"
+    used = select(Bom.material_code).distinct().scalar_subquery()
+    rows = db.execute(
+        select(Material.material_code, Material.description, Material.uom)
+        .where(Material.material_code.in_(used))
+        .where(or_(Material.material_code.ilike(term), Material.description.ilike(term)))
+        .order_by(Material.material_code)
+        .limit(limit)
+    ).all()
+    return [
+        MaterialSearchRow(material_code=code, description=desc, uom=uom)
+        for code, desc, uom in rows
+    ]
+
+
+def _material_frozen_map(db: Session, material_code: str) -> dict[int, bool]:
+    """This week's frozen flag per part_number_id for one material."""
+    wk = week_start(datetime.now(UTC).date())
+    return {
+        pn: bool(frozen)
+        for pn, frozen in db.execute(
+            select(WeeklyAdjustment.part_number_id, WeeklyAdjustment.frozen).where(
+                WeeklyAdjustment.week_start == wk,
+                WeeklyAdjustment.material_code == material_code,
+            )
+        ).all()
+    }
+
+
+def material_usage(db: Session, material_code: str) -> MaterialUsage:
+    """Every (line, PN) whose BOM uses the material, with its current freeze state."""
+    mat = db.get(Material, material_code)
+    frozen_map = _material_frozen_map(db, material_code)
+    rows = db.execute(
+        select(
+            PartNumber.id,
+            PartNumber.part_number,
+            ProductionLine.id.label("line_id"),
+            ProductionLine.name.label("line_name"),
+            Bom.qty_per_unit,
+        )
+        .join(ProductionLine, ProductionLine.id == PartNumber.production_line_id)
+        .join(Bom, Bom.part_number_id == PartNumber.id)
+        .where(Bom.material_code == material_code)
+        .order_by(ProductionLine.name, PartNumber.part_number)
+    ).all()
+    usage = [
+        MaterialUsageRow(
+            production_line_id=r.line_id,
+            production_line=r.line_name,
+            part_number_id=r.id,
+            part_number=r.part_number,
+            qty_per_unit=float(r.qty_per_unit) if r.qty_per_unit is not None else None,
+            frozen=frozen_map.get(r.id, False),
+        )
+        for r in rows
+    ]
+    return MaterialUsage(
+        material_code=material_code,
+        description=mat.description if mat else None,
+        uom=mat.uom if mat else None,
+        usage=usage,
+    )
+
+
+def freeze_material(db: Session, user: User, payload: MaterialFreezeSet) -> MaterialUsage:
+    """Freeze/unfreeze a material across all PNs that use it, or just one PN.
+
+    Upserts this week's WeeklyAdjustment per target PN (preserving any
+    manual_adjustment), then returns the refreshed usage so the page re-renders.
+    """
+    if payload.part_number_id is not None:
+        uses = db.scalar(
+            select(Bom.id).where(
+                Bom.part_number_id == payload.part_number_id,
+                Bom.material_code == payload.material_code,
+            )
+        )
+        if uses is None:
+            raise HTTPException(
+                status.HTTP_400_BAD_REQUEST,
+                "That part number's BOM does not use this material",
+            )
+        pn_ids = [payload.part_number_id]
+    else:
+        pn_ids = list(
+            db.scalars(
+                select(Bom.part_number_id)
+                .where(Bom.material_code == payload.material_code)
+                .distinct()
+            ).all()
+        )
+    if not pn_ids:
+        raise HTTPException(
+            status.HTTP_404_NOT_FOUND, "No part numbers use this material"
+        )
+
+    wk = week_start(datetime.now(UTC).date())
+    existing = {
+        row.part_number_id: row
+        for row in db.scalars(
+            select(WeeklyAdjustment).where(
+                WeeklyAdjustment.week_start == wk,
+                WeeklyAdjustment.material_code == payload.material_code,
+                WeeklyAdjustment.part_number_id.in_(pn_ids),
+            )
+        ).all()
+    }
+    for pid in pn_ids:
+        row = existing.get(pid)
+        if row is None:
+            row = WeeklyAdjustment(
+                week_start=wk,
+                part_number_id=pid,
+                material_code=payload.material_code,
+                manual_adjustment=Decimal("0"),
+            )
+            db.add(row)
+        row.frozen = payload.frozen
+        if payload.comment is not None:
+            row.comment = payload.comment
+        row.set_by = user.id
+    db.commit()
+    return material_usage(db, payload.material_code)

@@ -288,6 +288,41 @@ export interface ControlMaterialRow {
   flag: ControlFlag;
 }
 
+// ---- Freeze by material (V1 Step 7) ----
+
+// A raw material (used in some BOM), for the freeze-by-material picker.
+export interface MaterialSearchRow {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+}
+
+// One (line, PN) whose BOM uses a material, with its current freeze state.
+export interface MaterialUsageRow {
+  production_line_id: number;
+  production_line: string;
+  part_number_id: number;
+  part_number: string;
+  qty_per_unit: number | null;
+  frozen: boolean;
+}
+
+// Everywhere a material is used, plus its current freeze state per PN.
+export interface MaterialUsage {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  usage: MaterialUsageRow[];
+}
+
+// Freeze/unfreeze a material — everywhere (part_number_id omitted) or on one PN.
+export interface MaterialFreezeSet {
+  material_code: string;
+  frozen: boolean;
+  part_number_id?: number | null;
+  comment?: string | null;
+}
+
 // ---- Imports (Stage E) ----
 
 export type ImportType = 'plan' | 'lt10';
