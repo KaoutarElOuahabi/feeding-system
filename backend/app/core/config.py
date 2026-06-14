@@ -56,8 +56,18 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_database_uri(self) -> str:
-        """Stable accessor for the DB URL (keeps call sites dialect-agnostic)."""
-        return self.database_url
+        """Stable accessor for the DB URL (keeps call sites dialect-agnostic).
+
+        Managed Postgres hosts (Railway, Heroku, ...) hand out a bare
+        ``postgresql://`` URL, but SQLAlchemy needs an explicit driver. Rewrite
+        it to ``postgresql+psycopg2://`` here — the single point every consumer
+        (the app engine *and* Alembic) reads — so the raw env value works
+        unchanged for both.
+        """
+        url = self.database_url
+        if url.startswith("postgresql://"):
+            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
+        return url
 
 
 @lru_cache
