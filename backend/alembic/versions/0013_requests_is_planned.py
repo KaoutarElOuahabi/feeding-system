@@ -34,7 +34,7 @@ def upgrade() -> None:
             "is_planned",
             sa.Boolean(),
             nullable=False,
-            server_default=sa.text("1"),
+            server_default=sa.true(),
         ),
     )
 

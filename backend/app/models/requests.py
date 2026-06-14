@@ -17,8 +17,10 @@ from sqlalchemy import (
     Numeric,
     String,
     Text,
+    false,
     func,
     text,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -74,7 +76,7 @@ class Request(Base):
     # line: an "unplanned" request. It still feeds normally but is routed to the
     # warehouse's separate Unplanned view, never the planned board/queue.
     is_planned: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("1")
+        Boolean, nullable=False, server_default=true()
     )
     # Procurement gate for UNPLANNED requests (PENDING/APPROVED/REJECTED). NULL for
     # planned requests — they never need approval. See ``UnplannedStatus``.
@@ -167,7 +169,7 @@ class Scan(Base):
     )
     # Soft-delete: a voided scan is an undone mis-scan. Kept for the audit trail.
     voided: Mapped[bool] = mapped_column(
-        Boolean, nullable=False, server_default=text("0")
+        Boolean, nullable=False, server_default=false()
     )
     voided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     voided_at: Mapped[datetime | None] = mapped_column(DateTime)

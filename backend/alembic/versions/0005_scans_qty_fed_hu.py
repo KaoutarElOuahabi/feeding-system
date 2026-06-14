@@ -77,7 +77,7 @@ def upgrade() -> None:
         sa.Column("scanned_by", sa.Integer(), nullable=False),
         sa.Column("scanned_at", sa.DateTime(), server_default=sa.func.now(), nullable=False),
         # Soft-delete for undo: a voided scan is an undone mis-scan, kept for audit.
-        sa.Column("voided", sa.Boolean(), server_default=sa.text("0"), nullable=False),
+        sa.Column("voided", sa.Boolean(), server_default=sa.false(), nullable=False),
         sa.Column("voided_by", sa.Integer(), nullable=True),
         sa.Column("voided_at", sa.DateTime(), nullable=True),
         sa.ForeignKeyConstraint(
