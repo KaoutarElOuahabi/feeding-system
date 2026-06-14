@@ -26,6 +26,7 @@ from app.routers import (
     part_numbers,
     procurement,
     requests,
+    setup,
     stock,
     unplanned,
     users,
@@ -58,6 +59,7 @@ def create_app() -> FastAPI:
 
     # Routers.
     app.include_router(health.router)
+    app.include_router(setup.router)
     app.include_router(auth.router)
     app.include_router(users.router)
     app.include_router(lines.router)
