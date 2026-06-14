@@ -14,7 +14,7 @@ from collections.abc import Generator
 from sqlalchemy import MetaData, create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
-from app.core.config import settings
+from app.core.config import normalize_database_url, settings
 
 NAMING_CONVENTION = {
     "ix": "ix_%(column_0_label)s",
@@ -29,14 +29,21 @@ class Base(DeclarativeBase):
     metadata = MetaData(naming_convention=NAMING_CONVENTION)
 
 
-_is_sqlite = settings.sqlalchemy_database_uri.startswith("sqlite")
+# Normalize the scheme at the exact point the URL becomes an engine: a bare
+# postgresql:// (or legacy postgres://) from a managed host like Railway is
+# rewritten to the explicit postgresql+psycopg2:// driver SQLAlchemy requires.
+# This runs at import, BEFORE create_engine below — so the engine is always built
+# from a URL with a driver SQLAlchemy can load.
+_db_url = normalize_database_url(settings.database_url)
+
+_is_sqlite = _db_url.startswith("sqlite")
 
 # SQLite needs check_same_thread=False to be usable across FastAPI's threadpool.
 # Other dialects take no special connect args.
 _connect_args = {"check_same_thread": False} if _is_sqlite else {}
 
 engine = create_engine(
-    settings.sqlalchemy_database_uri,
+    _db_url,
     pool_pre_ping=True,
     future=True,
     connect_args=_connect_args,

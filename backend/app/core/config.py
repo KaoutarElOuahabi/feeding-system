@@ -6,6 +6,21 @@ from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def normalize_database_url(url: str) -> str:
+    """Return a SQLAlchemy-usable URL with an explicit Postgres driver.
+
+    Managed Postgres hosts (Railway, Heroku, ...) hand out a bare ``postgresql://``
+    URL — and some still use the legacy ``postgres://`` alias, which SQLAlchemy
+    rejects entirely. Rewrite either scheme to ``postgresql+psycopg2://`` so the
+    raw env value works unchanged. Any other URL (sqlite, an already-qualified
+    ``postgresql+psycopg2://``, ...) is returned untouched.
+    """
+    for prefix in ("postgresql://", "postgres://"):
+        if url.startswith(prefix):
+            return "postgresql+psycopg2://" + url[len(prefix) :]
+    return url
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -56,18 +71,12 @@ class Settings(BaseSettings):
 
     @property
     def sqlalchemy_database_uri(self) -> str:
-        """Stable accessor for the DB URL (keeps call sites dialect-agnostic).
+        """Stable, driver-normalized DB URL (the single point Alembic reads).
 
-        Managed Postgres hosts (Railway, Heroku, ...) hand out a bare
-        ``postgresql://`` URL, but SQLAlchemy needs an explicit driver. Rewrite
-        it to ``postgresql+psycopg2://`` here — the single point every consumer
-        (the app engine *and* Alembic) reads — so the raw env value works
-        unchanged for both.
+        Delegates to :func:`normalize_database_url`, so the same scheme fix is
+        applied here and at the engine site in ``database.py``.
         """
-        url = self.database_url
-        if url.startswith("postgresql://"):
-            url = url.replace("postgresql://", "postgresql+psycopg2://", 1)
-        return url
+        return normalize_database_url(self.database_url)
 
 
 @lru_cache
