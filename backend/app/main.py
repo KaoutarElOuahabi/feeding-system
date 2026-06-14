@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from slowapi.middleware import SlowAPIMiddleware
 
+from app.core.api_prefix import APIPrefixStripMiddleware
 from app.core.config import settings
 from app.core.errors import register_exception_handlers
 from app.core.logging import RequestIDMiddleware, configure_logging
@@ -53,6 +54,12 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
     app.add_middleware(RequestIDMiddleware)
+
+    # Added last == outermost: rewrite same-origin ``/api/*`` production calls to
+    # the root API routes before any other middleware or routing runs. No-op for
+    # dev (Vite already strips ``/api``), tests, the ``/health`` healthcheck, and
+    # the SPA's ``/`` + ``/assets`` paths.
+    app.add_middleware(APIPrefixStripMiddleware)
 
     # Every error returns {"detail": "...", "code": "..."}.
     register_exception_handlers(app)
