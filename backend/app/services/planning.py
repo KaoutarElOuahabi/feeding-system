@@ -29,6 +29,11 @@ class PartMaterialPlan:
     qty_weekly_used: float  # requested this week (non-cancelled)
     qty_weekly_fed: float  # fed this week (warehouse scans, non-cancelled)
     qty_weekly_remaining: float
+    # Stock Control restriction state for this PN+material this week.
+    # frozen -> Blocked (cannot be requested). When not frozen and a max-cap is set,
+    # ``cap_qty`` is the weekly maximum (qty_weekly_remaining is what's still allowed).
+    frozen: bool = False
+    cap_qty: float | None = None
 
 
 def _sum_by_material(db: Session, stmt) -> dict[str, float]:
@@ -122,6 +127,9 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
         used = weekly_used.get(code, 0.0)
         adj, frozen = adjustments.get(code, (0.0, False))
         remaining = 0.0 if frozen else max(total - used + adj, 0.0)
+        # A non-zero adjustment on an unfrozen material is a Stock Control "max cap":
+        # the effective weekly maximum is total + adj (so remaining = max(cap - used, 0)).
+        cap_qty = max(total + adj, 0.0) if (not frozen and adj != 0.0) else None
         desc, uom = meta.get(code, (None, None))
         result[code] = PartMaterialPlan(
             material_code=code,
@@ -132,6 +140,8 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
             qty_weekly_used=used,
             qty_weekly_fed=weekly_fed.get(code, 0.0),
             qty_weekly_remaining=remaining,
+            frozen=frozen,
+            cap_qty=cap_qty,
         )
     return result
 

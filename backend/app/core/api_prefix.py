@@ -32,6 +32,10 @@ class APIPrefixStripMiddleware:
                 new_path = path[len(_API_PREFIX) :] or "/"
                 scope = dict(scope)
                 scope["path"] = new_path
+                # Mark this as an explicit /api call so the SPA catch-all can tell a
+                # genuine (but unknown) API request — which must get the JSON 404 —
+                # apart from a browser deep-link that should fall back to index.html.
+                scope["api_call"] = True
                 # Keep raw_path consistent (some routers/inspectors read it).
                 if scope.get("raw_path") is not None:
                     scope["raw_path"] = new_path.encode("latin-1")

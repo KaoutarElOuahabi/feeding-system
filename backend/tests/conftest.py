@@ -93,6 +93,12 @@ app.add_api_route(
     dependencies=[Depends(require_role("logistics"))],
 )
 
+# These test-only routes are registered after create_app(), so they land AFTER the
+# SPA catch-all ("/{full_path:path}") when the frontend is built. Push the catch-all
+# back to the end so the specific routes above still match first (as in production,
+# where every real route is registered before the catch-all).
+app.router.routes.sort(key=lambda r: getattr(r, "path", "") == "/{full_path:path}")
+
 
 @pytest.fixture(autouse=True)
 def _fresh_schema():

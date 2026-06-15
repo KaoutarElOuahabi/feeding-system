@@ -23,7 +23,6 @@ from app.models.requests import (
     Request,
     RequestLine,
     RequestLineStatus,
-    UnplannedStatus,
 )
 from app.models.users import User
 from app.schemas.requests import RequestCreate, RequestLineCreate
@@ -244,9 +243,10 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         requested_by=user.id,
         note=payload.note,
         is_planned=is_planned,
-        # Unplanned requests are gated: they start PENDING and the warehouse can't
-        # feed them until procurement approves. Planned requests skip the gate.
-        unplanned_status=None if is_planned else UnplannedStatus.PENDING,
+        # V1: unplanned requests are NOT gated — they go straight to the warehouse's
+        # Unplanned queue as immediately feedable (no procurement approval step).
+        # ``is_planned`` still separates the planned board from the Unplanned view.
+        unplanned_status=None,
     )
     for ln in payload.lines:
         request.lines.append(
@@ -317,47 +317,3 @@ def receive_request_line(db: Session, user: User, line_id: int) -> RequestLine:
     db.commit()
     db.refresh(line)
     return line
-
-
-# --- Procurement approval of unplanned requests -----------------------------
-def _pending_unplanned(db: Session, request_id: int) -> Request:
-    """Load an unplanned request that is still PENDING, or raise a clear error."""
-    request = _load_request(db, request_id)
-    if request is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
-    if request.is_planned:
-        raise HTTPException(
-            status.HTTP_400_BAD_REQUEST,
-            "Only unplanned requests need procurement approval",
-        )
-    if request.unplanned_status != UnplannedStatus.PENDING:
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"This request is already {request.unplanned_status} — only a "
-            "pending request can be approved or rejected.",
-        )
-    return request
-
-
-def approve_unplanned(db: Session, user: User, request_id: int) -> Request:
-    """Procurement approves a pending unplanned request: the warehouse can now feed.
-
-    Stamps approved_at — the feeding timer starts from here, not from when the team
-    leader raised it (the warehouse couldn't act on it while it was pending).
-    """
-    request = _pending_unplanned(db, request_id)
-    request.unplanned_status = UnplannedStatus.APPROVED
-    request.approved_at = _utcnow_naive()
-    request.decided_by = user.id
-    db.commit()
-    return _load_request(db, request_id)
-
-
-def reject_unplanned(db: Session, user: User, request_id: int, reason: str) -> Request:
-    """Procurement rejects a pending unplanned request with a reason (greyed out)."""
-    request = _pending_unplanned(db, request_id)
-    request.unplanned_status = UnplannedStatus.REJECTED
-    request.rejected_reason = reason
-    request.decided_by = user.id
-    db.commit()
-    return _load_request(db, request_id)
