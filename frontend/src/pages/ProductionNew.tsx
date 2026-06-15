@@ -70,9 +70,12 @@ function bomAsPlan(m: BomMaterial): PartMaterialPlan {
     qty_weekly_total: 0,
     qty_weekly_used: m.qty_weekly_used ?? 0,
     qty_weekly_fed: 0,
-    // A blocked material has no remaining; otherwise an unplanned PN uses the
-    // BOM-reported cap/remaining state when present.
-    qty_weekly_remaining: m.frozen ? 0 : (m.qty_weekly_remaining ?? UNPLANNED_REMAINING),
+    // An unplanned PN has no weekly plan, so no weekly limit applies — remaining is
+    // effectively unlimited and the team leader may request any quantity. (The BOM
+    // endpoint reports 0 remaining for an unplanned PN, which must NOT be read as
+    // "limit reached".) A frozen material is the one exception: it has no remaining
+    // and the card renders it as restricted by admin.
+    qty_weekly_remaining: m.frozen ? 0 : UNPLANNED_REMAINING,
     frozen: m.frozen ?? false,
     cap_qty: m.cap_qty ?? null,
   };
