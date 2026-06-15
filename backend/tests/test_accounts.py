@@ -1,4 +1,8 @@
-"""Stage D — signup, approval lifecycle, and admin user management."""
+"""Stage D — admin user management.
+
+Self-signup was removed in V1 (``/auth/signup`` returns 404); admins create users
+directly, so the former signup/approval-lifecycle tests no longer apply.
+"""
 
 from fastapi.testclient import TestClient
 
@@ -11,75 +15,9 @@ def _auth(client: TestClient, personnel_id: str) -> dict[str, str]:
     return {"Authorization": f"Bearer {access_token(client, personnel_id)}"}
 
 
-def _signup(client: TestClient, pid="3001", role="team_leader"):
-    return client.post(
-        "/auth/signup",
-        json={
-            "personnel_id": pid,
-            "full_name": f"New {pid}",
-            "password": SIGNUP_PW,
-            "role": role,
-        },
-    )
-
-
-# --- signup -----------------------------------------------------------------
-def test_signup_creates_pending_account(client, seed_users):
-    r = _signup(client)
-    assert r.status_code == 201
-    assert r.json()["status"] == "pending"
-
-
-def test_pending_user_cannot_log_in(client, seed_users):
-    _signup(client)
-    r = login(client, "3001", SIGNUP_PW)
-    assert r.status_code == 403
-    assert "pending" in r.json()["detail"].lower()
-
-
-def test_signup_rejects_admin_role(client, seed_users):
-    r = _signup(client, role="admin")
-    assert r.status_code == 422
-
-
-def test_signup_rejects_short_password(client, seed_users):
-    r = client.post(
-        "/auth/signup",
-        json={"personnel_id": "3009", "full_name": "X", "password": "short", "role": "manager"},
-    )
-    assert r.status_code == 422
-
-
-def test_signup_duplicate_personnel_id(client, seed_users):
-    _signup(client, pid="3002")
-    r = _signup(client, pid="3002")
-    assert r.status_code == 409
-
-
-# --- approval lifecycle -----------------------------------------------------
 def _user_id(client, personnel_id: str) -> int:
     users = client.get("/admin/users", headers=_auth(client, "1000")).json()
     return next(u["id"] for u in users if u["personnel_id"] == personnel_id)
-
-
-def test_admin_approves_then_user_can_log_in(client, seed_users):
-    _signup(client, pid="3003")
-    uid = _user_id(client, "3003")
-    r = client.patch(
-        f"/admin/users/{uid}", json={"status": "active"}, headers=_auth(client, "1000")
-    )
-    assert r.status_code == 200
-    assert r.json()["status"] == "active"
-    assert login(client, "3003", SIGNUP_PW).status_code == 200
-
-
-def test_admin_rejects_signup(client, seed_users):
-    _signup(client, pid="3004")
-    uid = _user_id(client, "3004")
-    client.patch(f"/admin/users/{uid}", json={"status": "rejected"}, headers=_auth(client, "1000"))
-    r = login(client, "3004", SIGNUP_PW)
-    assert r.status_code == 403
-    assert "not approved" in r.json()["detail"].lower()
 
 
 # --- admin user management --------------------------------------------------
