@@ -20,9 +20,6 @@ export const ALL_ROLES: Role[] = [
   'admin',
 ];
 
-/** Roles a person may request when signing up (admin is created by an admin). */
-export const SELF_SIGNUP_ROLES: Role[] = ALL_ROLES.filter((role) => role !== 'admin');
-
 export function roleLabel(role: Role): string {
   return ROLE_LABELS[role] ?? role;
 }
@@ -34,13 +31,10 @@ export function homePathForRole(role: Role): string {
       return '/production/new';
     case 'logistics':
       return '/warehouse';
-    case 'procurement':
-      return '/procurement/approvals';
     case 'admin':
       return '/admin/users';
-    case 'planner':
-      return '/import';
     default:
-      return '/'; // manager: no dedicated screen yet
+      // procurement / planner / manager have no dedicated screens in V1.
+      return '/';
   }
 }

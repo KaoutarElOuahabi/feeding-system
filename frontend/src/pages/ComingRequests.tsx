@@ -1,16 +1,11 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Box,
-  Button,
   Chip,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
   FormControl,
   InputAdornment,
   InputLabel,
@@ -18,7 +13,6 @@ import {
   OutlinedInput,
   Paper,
   Select,
-  Snackbar,
   Stack,
   Table,
   TableBody,
@@ -28,19 +22,15 @@ import {
   TableRow,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import type { SelectChangeEvent } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
-import CheckIcon from '@mui/icons-material/Check';
-import CloseIcon from '@mui/icons-material/Close';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
-import { useAuth } from '../auth/AuthContext';
 import type { ProductionLine, RequestLineStatus, WarehouseQueueItem } from '../api/types';
-
-// Reasons procurement can give when rejecting an unplanned request (matches backend).
-const REJECT_REASONS = ['Not needed', 'No stock', 'Wrong request', 'Other'] as const;
 
 // Refresh the data every few seconds (no Submit) — the TV board is always live.
 const REFRESH_INTERVAL_MS = 5_000;
@@ -97,25 +87,26 @@ function timerColor(remainingMs: number): 'success' | 'warning' | 'error' {
   return 'success';
 }
 
+function statusChipColor(status: RequestLineStatus): 'info' | 'warning' {
+  return status === 'IN_PROGRESS' ? 'warning' : 'info';
+}
+
 interface ComingRequestsProps {
-  // true = the planned board (default); false = the separate Unplanned view.
+  // true = the planned TV board (default); false = the Unplanned view.
   planned?: boolean;
 }
 
 export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
-  const { user } = useAuth();
-  // Procurement (and admin) approve/reject unplanned requests right on this tab.
-  const canDecide = user?.role === 'procurement' || user?.role === 'admin';
+  const theme = useTheme();
+  // The planned board is the TV (always a table). The Unplanned view is used on the
+  // floor / phones, so it switches to cards on small screens.
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
+  const useCards = !planned && isMobile;
 
   const [search, setSearch] = useState('');
   const [lineId, setLineId] = useState<number | ''>('');
   const [status, setStatus] = useState<BoardStatus>('OPEN');
-  // Reject flow: which request is being rejected + the chosen reason.
-  const [rejecting, setRejecting] = useState<WarehouseQueueItem | null>(null);
-  const [rejectReason, setRejectReason] = useState<string>(REJECT_REASONS[0]);
-  const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
 
   // A 1-second ticker so the countdowns move smoothly between data refreshes.
   const [now, setNow] = useState(() => Date.now());
@@ -159,79 +150,54 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
       }
       return true;
     });
-    // Most-urgent first: earliest deadline (most overdue) at the top. An approved
-    // unplanned request's timer starts at approval, not when it was raised (the
-    // warehouse couldn't act on it before then). Pending/rejected have no timer.
+    // Most-urgent first by deadline (planned board); the Unplanned view has no timer
+    // so it's ordered by time sent (earliest first) — same sort works for both.
     return filtered
-      .map((item) => ({ item, deadline: deadlineMs(item.approved_at ?? item.requested_at) }))
+      .map((item) => ({ item, deadline: deadlineMs(item.requested_at) }))
       .sort((a, b) => a.deadline - b.deadline);
   }, [allRows, search, lineId, status]);
 
-  // Only running timers (approved/planned, open) count toward "late".
-  const lateCount = rows.filter(
-    ({ item, deadline }) =>
-      (item.is_planned || item.unplanned_status === 'APPROVED') && deadline - now <= 0,
-  ).length;
-
-  const decideMutation = useMutation({
-    mutationFn: async (vars: { id: number; action: 'approve' | 'reject'; reason?: string }) => {
-      const url = `/unplanned-requests/${vars.id}/${vars.action}`;
-      const { data } = await apiClient.patch(
-        url,
-        vars.action === 'reject' ? { reason: vars.reason } : undefined,
-      );
-      return data;
-    },
-    onSuccess: (_data, vars) => {
-      setToast({
-        msg: vars.action === 'approve' ? 'Request approved.' : 'Request rejected.',
-        severity: 'success',
-      });
-      setRejecting(null);
-      queryClient.invalidateQueries({ queryKey: ['coming-requests'] });
-      queryClient.invalidateQueries({ queryKey: ['unplanned-open-count'] });
-    },
-    onError: (error) => {
-      setToast({ msg: apiErrorMessage(error, 'Action failed.'), severity: 'error' });
-    },
-  });
+  // Late count only applies to the timed planned board.
+  const lateCount = planned ? rows.filter(({ deadline }) => deadline - now <= 0).length : 0;
 
   function handleLineChange(event: SelectChangeEvent<number>) {
     const value = event.target.value;
     setLineId(value === ('' as unknown as number) ? '' : (value as number));
   }
 
-  // A row is feedable when planned, or unplanned-and-approved. Procurement doesn't
-  // feed, so its clicks never open the scan view.
-  function feedable(item: WarehouseQueueItem): boolean {
-    return item.is_planned || item.unplanned_status === 'APPROVED';
-  }
-
   function openScan(item: WarehouseQueueItem) {
-    if (canDecide || !feedable(item)) return; // locked/rejected rows aren't scannable
     // Open the existing scan-to-feed view, pre-loaded on this request's line.
     navigate(
       `/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`,
     );
   }
 
+  const emptyText =
+    allRows.length === 0
+      ? planned
+        ? 'No open requests — all caught up.'
+        : 'No unplanned requests.'
+      : 'No requests match the current filters.';
+
   return (
     <Stack spacing={2} sx={{ p: { xs: 1, md: 2 } }}>
       <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 2 }}>
-        <Typography variant="h3" fontWeight={800}>
+        <Typography variant="h3" fontWeight={800} sx={{ fontSize: { xs: '1.6rem', md: '3rem' } }}>
           {planned ? 'Coming Requests' : 'Unplanned Requests'}
         </Typography>
         <Stack direction="row" spacing={1.5} alignItems="center">
           <Chip
             label={`${rows.length} waiting`}
             color="info"
-            sx={{ fontSize: '1.4rem', fontWeight: 700, height: 44, px: 1 }}
+            sx={{ fontSize: { xs: '1rem', md: '1.4rem' }, fontWeight: 700, height: { xs: 32, md: 44 }, px: 1 }}
           />
-          <Chip
-            label={`${lateCount} late`}
-            color={lateCount > 0 ? 'error' : 'default'}
-            sx={{ fontSize: '1.4rem', fontWeight: 700, height: 44, px: 1 }}
-          />
+          {planned && (
+            <Chip
+              label={`${lateCount} late`}
+              color={lateCount > 0 ? 'error' : 'default'}
+              sx={{ fontSize: { xs: '1rem', md: '1.4rem' }, fontWeight: 700, height: { xs: 32, md: 44 }, px: 1 }}
+            />
+          )}
         </Stack>
       </Box>
 
@@ -242,7 +208,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           autoComplete="off"
-          sx={{ flexGrow: 1, '& input': { fontSize: '1.3rem', py: 1.5 } }}
+          sx={{ flexGrow: 1, '& input': { fontSize: { xs: '1rem', md: '1.3rem' }, py: 1.5 } }}
           InputProps={{
             startAdornment: (
               <InputAdornment position="start">
@@ -251,7 +217,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
             ),
           }}
         />
-        <FormControl sx={{ minWidth: 220 }}>
+        <FormControl sx={{ minWidth: { xs: '100%', md: 220 } }}>
           <InputLabel id="board-line-label" shrink>
             Line
           </InputLabel>
@@ -266,7 +232,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                 ? 'All lines'
                 : (linesQuery.data?.find((l) => l.id === value)?.name ?? String(value))
             }
-            sx={{ fontSize: '1.2rem' }}
+            sx={{ fontSize: { xs: '1rem', md: '1.2rem' } }}
           >
             <MenuItem value={'' as unknown as number}>All lines</MenuItem>
             {linesQuery.data?.map((line) => (
@@ -276,14 +242,14 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
             ))}
           </Select>
         </FormControl>
-        <FormControl sx={{ minWidth: 200 }}>
+        <FormControl sx={{ minWidth: { xs: '100%', md: 200 } }}>
           <InputLabel id="board-status-label">Status</InputLabel>
           <Select<BoardStatus>
             labelId="board-status-label"
             label="Status"
             value={status}
             onChange={(e) => setStatus(e.target.value as BoardStatus)}
-            sx={{ fontSize: '1.2rem' }}
+            sx={{ fontSize: { xs: '1rem', md: '1.2rem' } }}
           >
             {STATUS_FILTERS.map((option) => (
               <MenuItem key={option.value} value={option.value}>
@@ -300,32 +266,69 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
         </Alert>
       )}
 
-      <Paper>
-        {boardQuery.isLoading ? (
-          <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
-            <CircularProgress />
-          </Box>
-        ) : rows.length === 0 ? (
+      {boardQuery.isLoading ? (
+        <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
+          <CircularProgress />
+        </Box>
+      ) : rows.length === 0 ? (
+        <Paper>
           <Box sx={{ py: 8, textAlign: 'center' }}>
             <Typography variant="h5" color="text.secondary">
-              {allRows.length === 0
-                ? planned
-                  ? 'No open requests — all caught up.'
-                  : 'No unplanned requests.'
-                : 'No requests match the current filters.'}
+              {emptyText}
             </Typography>
           </Box>
-        ) : (
+        </Paper>
+      ) : useCards ? (
+        // Mobile card layout for the Unplanned view (floor / phones).
+        <Stack spacing={1.5}>
+          {rows.map(({ item }) => (
+            <Paper key={item.request_line_id} sx={{ p: 2 }} onClick={() => openScan(item)}>
+              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1 }}>
+                <Box sx={{ minWidth: 0 }}>
+                  <Typography variant="subtitle1" fontWeight={700} noWrap>
+                    {item.material_code}
+                  </Typography>
+                  {item.material_desc && (
+                    <Typography variant="body2" color="text.secondary" noWrap>
+                      {item.material_desc}
+                    </Typography>
+                  )}
+                </Box>
+                <Chip
+                  label={STATUS_LABEL[item.status]}
+                  color={statusChipColor(item.status)}
+                  sx={{ fontWeight: 700 }}
+                />
+              </Box>
+              <Stack direction="row" spacing={2} sx={{ mt: 1, flexWrap: 'wrap' }}>
+                <Typography variant="body2">
+                  <strong>{item.production_line}</strong> · {item.part_number ?? '—'}
+                </Typography>
+                <Typography variant="body2">Qty {item.qty_requested}</Typography>
+              </Stack>
+              <Stack direction="row" spacing={2} sx={{ mt: 0.5, flexWrap: 'wrap' }}>
+                <Typography variant="caption" color="text.secondary">
+                  {item.requested_by_name} (ID {item.requested_by_personnel_id})
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  Sent {formatClock(item.requested_at)}
+                </Typography>
+              </Stack>
+            </Paper>
+          ))}
+        </Stack>
+      ) : (
+        <Paper>
           <TableContainer>
             <Table>
               <TableHead>
-                <TableRow sx={{ '& th': { fontSize: '1.1rem', fontWeight: 700 } }}>
-                  <TableCell sx={{ width: 200 }}>Timer</TableCell>
+                <TableRow sx={{ '& th': { fontSize: { xs: '0.95rem', md: '1.1rem' }, fontWeight: 700 } }}>
+                  {planned && <TableCell sx={{ width: 200 }}>Timer</TableCell>}
                   <TableCell>Material</TableCell>
                   <TableCell>Line / PN</TableCell>
                   <TableCell align="right">Qty</TableCell>
                   <TableCell>Requested By</TableCell>
-                  <TableCell>At</TableCell>
+                  <TableCell>{planned ? 'At' : 'Sent'}</TableCell>
                   <TableCell>Status</TableCell>
                 </TableRow>
               </TableHead>
@@ -333,41 +336,28 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                 {rows.map(({ item, deadline }) => {
                   const remaining = deadline - now;
                   const color = timerColor(remaining);
-                  const isPending = !item.is_planned && item.unplanned_status === 'PENDING';
-                  const isRejected = !item.is_planned && item.unplanned_status === 'REJECTED';
-                  // Pending/rejected rows have no running timer (and rejected is greyed).
-                  const showTimer = !isPending && !isRejected;
-                  const canScan = feedable(item) && !canDecide;
                   return (
                     <TableRow
                       key={item.request_line_id}
-                      hover={canScan}
+                      hover
                       onClick={() => openScan(item)}
                       sx={{
-                        cursor: canScan ? 'pointer' : 'default',
-                        '& td': { fontSize: '1.25rem', py: 1.75 },
-                        ...(isRejected && { bgcolor: 'action.disabledBackground', opacity: 0.6 }),
-                        ...(showTimer && color === 'error' && { bgcolor: 'error.light' }),
+                        cursor: 'pointer',
+                        '& td': { fontSize: { xs: '1rem', md: '1.25rem' }, py: { xs: 1, md: 1.75 } },
+                        ...(planned && color === 'error' && { bgcolor: 'error.light' }),
                       }}
                     >
-                      <TableCell>
-                        {showTimer ? (
+                      {planned && (
+                        <TableCell>
                           <Chip
                             label={formatRemaining(remaining)}
                             color={color}
                             sx={{ fontSize: '1.3rem', fontWeight: 800, height: 48, px: 1.5 }}
                           />
-                        ) : (
-                          <Chip
-                            label={isPending ? 'Waiting procurement' : 'Rejected'}
-                            color={isPending ? 'warning' : 'default'}
-                            variant={isPending ? 'filled' : 'outlined'}
-                            sx={{ fontSize: '1rem', fontWeight: 700, height: 40 }}
-                          />
-                        )}
-                      </TableCell>
+                        </TableCell>
+                      )}
                       <TableCell>
-                        <Typography sx={{ fontSize: '1.3rem', fontWeight: 700 }}>
+                        <Typography sx={{ fontSize: { xs: '1.1rem', md: '1.3rem' }, fontWeight: 700 }}>
                           {item.material_code}
                         </Typography>
                         {item.material_desc && (
@@ -377,61 +367,25 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                         )}
                       </TableCell>
                       <TableCell>
-                        <Typography sx={{ fontSize: '1.2rem' }}>{item.production_line}</Typography>
+                        <Typography sx={{ fontSize: { xs: '1rem', md: '1.2rem' } }}>
+                          {item.production_line}
+                        </Typography>
                         <Typography sx={{ fontSize: '1rem' }} color="text.secondary">
                           {item.part_number ?? '—'}
                         </Typography>
                       </TableCell>
                       <TableCell align="right">
-                        {(() => {
-                          // Unplanned rows show only the qty + an orange "Unplanned" badge —
-                          // never a plan-today/week number (it doesn't apply). Planned rows
-                          // show the plan line only when there's a real plan-today figure;
-                          // when it's null/zero (e.g. Sunday) we show nothing but the qty.
-                          const isUnplanned = !item.is_planned;
-                          const hasPlanToday =
-                            item.qty_planned_today != null && item.qty_planned_today > 0;
-                          const overPlan =
-                            !isUnplanned &&
-                            item.qty_weekly_total != null &&
-                            item.qty_requested > item.qty_weekly_total;
-                          return (
-                            <>
-                              <Typography
-                                sx={{ fontSize: '1.35rem', fontWeight: 700 }}
-                                color={overPlan ? 'error.main' : 'text.primary'}
-                              >
-                                {item.qty_requested}
-                              </Typography>
-                              {isUnplanned ? (
-                                <Box sx={{ mt: 0.5 }}>
-                                  <Chip
-                                    size="small"
-                                    color="warning"
-                                    variant="outlined"
-                                    label="Unplanned"
-                                  />
-                                </Box>
-                              ) : (
-                                hasPlanToday && (
-                                  <Typography
-                                    sx={{ fontSize: '0.95rem' }}
-                                    color={overPlan ? 'error.main' : 'text.secondary'}
-                                  >
-                                    plan today {item.qty_planned_today}
-                                    {item.qty_weekly_total != null
-                                      ? ` · week ${item.qty_weekly_total}`
-                                      : ''}
-                                    {overPlan ? ' ⚠' : ''}
-                                  </Typography>
-                                )
-                              )}
-                            </>
-                          );
-                        })()}
+                        <Typography sx={{ fontSize: { xs: '1.1rem', md: '1.35rem' }, fontWeight: 700 }}>
+                          {item.qty_requested}
+                        </Typography>
+                        {!planned && (
+                          <Box sx={{ mt: 0.5 }}>
+                            <Chip size="small" color="warning" variant="outlined" label="Unplanned" />
+                          </Box>
+                        )}
                       </TableCell>
                       <TableCell>
-                        <Typography sx={{ fontSize: '1.15rem' }}>
+                        <Typography sx={{ fontSize: { xs: '1rem', md: '1.15rem' } }}>
                           {item.requested_by_name}
                         </Typography>
                         <Typography sx={{ fontSize: '0.95rem' }} color="text.secondary">
@@ -439,58 +393,16 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                         </Typography>
                       </TableCell>
                       <TableCell>
-                        <Typography sx={{ fontSize: '1.15rem' }}>
+                        <Typography sx={{ fontSize: { xs: '1rem', md: '1.15rem' } }}>
                           {formatClock(item.requested_at)}
                         </Typography>
                       </TableCell>
-                      <TableCell onClick={(e) => e.stopPropagation()}>
-                        {canDecide && isPending ? (
-                          <Stack direction="row" spacing={1}>
-                            <Button
-                              size="small"
-                              variant="contained"
-                              color="success"
-                              startIcon={<CheckIcon />}
-                              disabled={decideMutation.isPending}
-                              onClick={() =>
-                                decideMutation.mutate({ id: item.request_id, action: 'approve' })
-                              }
-                            >
-                              Approve
-                            </Button>
-                            <Button
-                              size="small"
-                              variant="outlined"
-                              color="error"
-                              startIcon={<CloseIcon />}
-                              disabled={decideMutation.isPending}
-                              onClick={() => {
-                                setRejectReason(REJECT_REASONS[0]);
-                                setRejecting(item);
-                              }}
-                            >
-                              Reject
-                            </Button>
-                          </Stack>
-                        ) : isPending ? (
-                          <Chip
-                            label="Waiting procurement"
-                            color="warning"
-                            sx={{ fontSize: '1rem', fontWeight: 700, height: 40 }}
-                          />
-                        ) : isRejected ? (
-                          <Chip
-                            label={`Rejected${item.rejected_reason ? ` · ${item.rejected_reason}` : ''}`}
-                            variant="outlined"
-                            sx={{ fontSize: '1rem', fontWeight: 700, height: 40 }}
-                          />
-                        ) : (
-                          <Chip
-                            label={STATUS_LABEL[item.status]}
-                            color={item.status === 'IN_PROGRESS' ? 'warning' : 'info'}
-                            sx={{ fontSize: '1.1rem', fontWeight: 700, height: 40 }}
-                          />
-                        )}
+                      <TableCell>
+                        <Chip
+                          label={STATUS_LABEL[item.status]}
+                          color={statusChipColor(item.status)}
+                          sx={{ fontSize: { xs: '0.95rem', md: '1.1rem' }, fontWeight: 700, height: 40 }}
+                        />
                       </TableCell>
                     </TableRow>
                   );
@@ -498,65 +410,8 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
               </TableBody>
             </Table>
           </TableContainer>
-        )}
-      </Paper>
-
-      {/* Reject reason picker (procurement). */}
-      <Dialog open={rejecting !== null} onClose={() => setRejecting(null)} fullWidth maxWidth="xs">
-        <DialogTitle>Reject unplanned request</DialogTitle>
-        <DialogContent>
-          <Typography sx={{ mb: 2 }} color="text.secondary">
-            {rejecting?.material_code} — {rejecting?.qty_requested} requested by{' '}
-            {rejecting?.requested_by_name}
-          </Typography>
-          <FormControl fullWidth>
-            <InputLabel id="reject-reason-label">Reason</InputLabel>
-            <Select
-              labelId="reject-reason-label"
-              label="Reason"
-              value={rejectReason}
-              onChange={(e) => setRejectReason(e.target.value)}
-            >
-              {REJECT_REASONS.map((reason) => (
-                <MenuItem key={reason} value={reason}>
-                  {reason}
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setRejecting(null)}>Cancel</Button>
-          <Button
-            variant="contained"
-            color="error"
-            disabled={decideMutation.isPending}
-            onClick={() =>
-              rejecting &&
-              decideMutation.mutate({
-                id: rejecting.request_id,
-                action: 'reject',
-                reason: rejectReason,
-              })
-            }
-          >
-            Reject
-          </Button>
-        </DialogActions>
-      </Dialog>
-
-      <Snackbar
-        open={toast !== null}
-        autoHideDuration={5000}
-        onClose={() => setToast(null)}
-        anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
-      >
-        {toast ? (
-          <Alert severity={toast.severity} onClose={() => setToast(null)} sx={{ width: '100%' }}>
-            {toast.msg}
-          </Alert>
-        ) : undefined}
-      </Snackbar>
+        </Paper>
+      )}
     </Stack>
   );
 }

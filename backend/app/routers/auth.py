@@ -12,17 +12,10 @@ from app.core.security import (
     create_access_token,
     create_refresh_token,
     decode_token,
-    hash_password,
     verify_password,
 )
 from app.models.users import User, UserStatus
-from app.schemas.auth import (
-    LoginRequest,
-    RefreshRequest,
-    SignupRequest,
-    SignupResponse,
-    Token,
-)
+from app.schemas.auth import LoginRequest, RefreshRequest, Token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -34,35 +27,11 @@ def _issue_tokens(user: User) -> Token:
     )
 
 
-@router.post("/signup", response_model=SignupResponse, status_code=status.HTTP_201_CREATED)
+@router.post("/signup", status_code=status.HTTP_404_NOT_FOUND)
 @limiter.limit(settings.login_rate_limit)
-def signup(
-    request: Request, payload: SignupRequest, db: Session = Depends(get_db)
-) -> SignupResponse:
-    """Public self-registration. The account is created PENDING admin approval."""
-    # `request` is required by slowapi's rate limiter.
-    existing = db.scalar(select(User).where(User.personnel_id == payload.personnel_id))
-    if existing is not None:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="An account with this personnel ID already exists",
-        )
-    user = User(
-        personnel_id=payload.personnel_id,
-        full_name=payload.full_name,
-        password_hash=hash_password(payload.password),
-        role=payload.role,
-        status=UserStatus.PENDING,
-    )
-    db.add(user)
-    db.commit()
-    return SignupResponse(
-        personnel_id=user.personnel_id,
-        full_name=user.full_name,
-        role=user.role,
-        status=user.status,
-        message="Account created. An administrator must approve it before you can sign in.",
-    )
+def signup(request: Request) -> None:
+    """Self-signup is disabled in V1; admins create users directly."""
+    raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Not Found")
 
 
 @router.post("/login", response_model=Token)

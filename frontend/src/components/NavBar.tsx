@@ -7,7 +7,9 @@ import {
   Avatar,
   Badge,
   Box,
+  Divider,
   IconButton,
+  ListItemText,
   Menu,
   MenuItem,
   Tab,
@@ -15,7 +17,10 @@ import {
   Toolbar,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
+import MenuIcon from '@mui/icons-material/Menu';
 
 import { apiClient } from '../api/client';
 import type { Role, WarehouseQueueItem } from '../api/types';
@@ -25,6 +30,8 @@ import { roleLabel } from '../auth/roles';
 // Keep the Unplanned badge in step with the live board (same cadence).
 const UNPLANNED_REFRESH_MS = 5_000;
 
+// Only roles with real screens have nav items. procurement / planner / manager
+// keep their DB role but have no UI pages in V1.
 const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   team_leader: [
     { label: 'New Request', path: '/production/new' },
@@ -36,23 +43,13 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'Warehouse', path: '/warehouse' },
     { label: 'History', path: '/history' },
   ],
-  procurement: [
-    { label: 'Approvals', path: '/procurement/approvals' },
-    { label: 'Unplanned', path: '/unplanned' },
-    { label: 'Control List', path: '/control' },
-    { label: 'Freeze Materials', path: '/freeze-materials' },
-    { label: 'Stock History', path: '/stock-history' },
-  ],
-  planner: [
-    { label: 'Import', path: '/import' },
-    { label: 'Freeze Materials', path: '/freeze-materials' },
-    { label: 'Stock History', path: '/stock-history' },
-  ],
+  procurement: [],
+  planner: [],
   manager: [],
   admin: [
     { label: 'Users', path: '/admin/users' },
     { label: 'Control List', path: '/control' },
-    { label: 'Freeze Materials', path: '/freeze-materials' },
+    { label: 'Stock Control', path: '/stock-control' },
     { label: 'Import', path: '/import' },
     { label: 'Stock History', path: '/stock-history' },
   ],
@@ -72,7 +69,11 @@ export function NavBar() {
   const { user, logout } = useAuth();
   const navigate = useNavigate();
   const location = useLocation();
+  const theme = useTheme();
+  // Collapse the nav into a hamburger on phones; full tabs from md up.
+  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
+  const [navAnchorEl, setNavAnchorEl] = useState<HTMLElement | null>(null);
 
   // Live count of OPEN unplanned requests, so the warehouse sees "Unplanned (2)"
   // on the nav even while watching the Planned board. Polls in the background.
@@ -98,23 +99,69 @@ export function NavBar() {
   const current: string | false =
     items.find((item) => location.pathname.startsWith(item.path))?.path ?? false;
 
+  function go(path: string) {
+    setNavAnchorEl(null);
+    navigate(path);
+  }
+
   return (
     <AppBar position="static" color="primary">
-      <Toolbar sx={{ gap: 2 }}>
+      <Toolbar sx={{ gap: { xs: 1, md: 2 } }}>
+        {/* Hamburger on mobile (only when there are items to show). */}
+        {isMobile && items.length > 0 && (
+          <>
+            <IconButton
+              color="inherit"
+              edge="start"
+              aria-label="menu"
+              onClick={(e) => setNavAnchorEl(e.currentTarget)}
+            >
+              <Badge color="error" badgeContent={unplannedCount} max={99} invisible={unplannedCount === 0}>
+                <MenuIcon />
+              </Badge>
+            </IconButton>
+            <Menu
+              anchorEl={navAnchorEl}
+              open={navAnchorEl !== null}
+              onClose={() => setNavAnchorEl(null)}
+            >
+              {items.map((item) => (
+                <MenuItem
+                  key={item.path}
+                  selected={item.path === current}
+                  onClick={() => go(item.path)}
+                >
+                  <ListItemText>{item.label}</ListItemText>
+                  {item.path === '/unplanned' && unplannedCount > 0 && (
+                    <Badge color="error" badgeContent={unplannedCount} max={99} sx={{ ml: 2 }} />
+                  )}
+                </MenuItem>
+              ))}
+            </Menu>
+          </>
+        )}
+
         <Typography
           variant="h6"
-          sx={{ fontWeight: 700, cursor: 'pointer', whiteSpace: 'nowrap' }}
+          sx={{
+            fontWeight: 700,
+            cursor: 'pointer',
+            whiteSpace: 'nowrap',
+            fontSize: { xs: '1rem', md: '1.25rem' },
+          }}
           onClick={() => navigate('/')}
         >
           Feeding System
         </Typography>
 
         <Box sx={{ flexGrow: 1, display: 'flex', justifyContent: 'center' }}>
-          {items.length > 0 && (
+          {!isMobile && items.length > 0 && (
             <Tabs
               value={current}
               onChange={(_event, value: string) => navigate(value)}
               textColor="inherit"
+              variant="scrollable"
+              scrollButtons="auto"
               TabIndicatorProps={{ style: { backgroundColor: '#ffffff' } }}
             >
               {items.map((item) => (
@@ -157,6 +204,7 @@ export function NavBar() {
           </Tooltip>
           <Menu anchorEl={anchorEl} open={anchorEl !== null} onClose={() => setAnchorEl(null)}>
             <MenuItem disabled>{roleLabel(user.role)}</MenuItem>
+            <Divider />
             <MenuItem
               onClick={() => {
                 setAnchorEl(null);

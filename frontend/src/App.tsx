@@ -5,15 +5,13 @@ import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AdminUsers } from './pages/AdminUsers';
 import { ComingRequests } from './pages/ComingRequests';
 import { ControlList } from './pages/ControlList';
-import { FreezeMaterials } from './pages/FreezeMaterials';
 import { History } from './pages/History';
 import { Home } from './pages/Home';
 import { ImportPage } from './pages/ImportPage';
 import { Login } from './pages/Login';
-import { ProcurementApprovals } from './pages/ProcurementApprovals';
 import { ProductionNew } from './pages/ProductionNew';
 import { ProductionRequests } from './pages/ProductionRequests';
-import { Signup } from './pages/Signup';
+import { StockControl } from './pages/StockControl';
 import { StockHistory } from './pages/StockHistory';
 import { WarehousePrep } from './pages/WarehousePrep';
 
@@ -21,7 +19,6 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
-      <Route path="/signup" element={<Signup />} />
 
       <Route element={<AppLayout />}>
         <Route
@@ -59,7 +56,7 @@ export default function App() {
         <Route
           path="/unplanned"
           element={
-            <ProtectedRoute allowedRoles={['logistics', 'procurement', 'admin']}>
+            <ProtectedRoute allowedRoles={['logistics', 'admin']}>
               <ComingRequests planned={false} />
             </ProtectedRoute>
           }
@@ -81,33 +78,25 @@ export default function App() {
           }
         />
         <Route
-          path="/procurement/approvals"
-          element={
-            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
-              <ProcurementApprovals />
-            </ProtectedRoute>
-          }
-        />
-        <Route
           path="/control"
           element={
-            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
+            <ProtectedRoute allowedRoles={['admin']}>
               <ControlList />
             </ProtectedRoute>
           }
         />
         <Route
-          path="/freeze-materials"
+          path="/stock-control"
           element={
-            <ProtectedRoute allowedRoles={['procurement', 'planner', 'admin']}>
-              <FreezeMaterials />
+            <ProtectedRoute allowedRoles={['admin']}>
+              <StockControl />
             </ProtectedRoute>
           }
         />
         <Route
           path="/import"
           element={
-            <ProtectedRoute allowedRoles={['planner', 'admin']}>
+            <ProtectedRoute allowedRoles={['admin']}>
               <ImportPage />
             </ProtectedRoute>
           }
@@ -115,7 +104,7 @@ export default function App() {
         <Route
           path="/stock-history"
           element={
-            <ProtectedRoute allowedRoles={['planner', 'procurement', 'admin']}>
+            <ProtectedRoute allowedRoles={['admin']}>
               <StockHistory />
             </ProtectedRoute>
           }

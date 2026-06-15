@@ -72,6 +72,10 @@ export interface BomMaterial {
   material_code: string;
   description: string | null;
   uom: string | null;
+  frozen?: boolean; // Stock Control: blocked by admin (freeze is absolute)
+  cap_qty?: number | null; // Stock Control: weekly max when capped
+  qty_weekly_remaining: number;
+  qty_weekly_used: number;
 }
 
 export interface MaterialStock {
@@ -104,6 +108,44 @@ export interface PartMaterialPlan {
   qty_weekly_used: number; // requested this week (non-cancelled)
   qty_weekly_fed: number; // fed this week (warehouse scans)
   qty_weekly_remaining: number;
+  frozen?: boolean; // Stock Control: blocked by admin
+  cap_qty?: number | null; // Stock Control: weekly max when capped
+}
+
+// ---- Stock Control (admin) ----
+
+export type RestrictionType = 'BLOCK' | 'CAP';
+
+export interface StockRestriction {
+  material_code: string;
+  material_desc: string | null;
+  uom: string | null;
+  part_number_id: number | null; // null = applies to All PNs that use the material
+  part_number: string | null;
+  scope_label: string; // "All PNs" or a specific part number
+  restriction_type: RestrictionType;
+  cap_qty: number | null;
+  qty_weekly_used: number;
+}
+
+export interface RestrictionPnOption {
+  part_number_id: number;
+  part_number: string;
+  production_line: string;
+}
+
+export interface RestrictionTarget {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  part_numbers: RestrictionPnOption[];
+}
+
+export interface RestrictionCreate {
+  material_code: string;
+  part_number_id?: number | null;
+  restriction_type: RestrictionType;
+  cap_qty?: number | null;
 }
 
 // ---- Requests ----

@@ -27,19 +27,7 @@ import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
-import type {
-  ProductionRequest,
-  RequestLine,
-  RequestLineStatus,
-  UnplannedStatus,
-} from '../api/types';
-
-// Procurement gate shown for unplanned requests (planned requests don't have one).
-const UNPLANNED_CHIP: Record<UnplannedStatus, { label: string; color: ChipProps['color'] }> = {
-  PENDING: { label: 'Awaiting approval', color: 'warning' },
-  APPROVED: { label: 'Approved', color: 'success' },
-  REJECTED: { label: 'Rejected', color: 'error' },
-};
+import type { ProductionRequest, RequestLine, RequestLineStatus } from '../api/types';
 
 const REFRESH_INTERVAL_MS = 10_000;
 
@@ -64,8 +52,6 @@ interface Row {
   line: RequestLine;
   requestedAt: string;
   isPlanned: boolean;
-  unplannedStatus: UnplannedStatus | null;
-  rejectedReason: string | null;
 }
 
 function formatTimestamp(iso: string): string {
@@ -108,8 +94,6 @@ export function ProductionRequests() {
           line,
           requestedAt: request.created_at,
           isPlanned: request.is_planned,
-          unplannedStatus: request.unplanned_status,
-          rejectedReason: request.rejected_reason,
         });
       }
     }
@@ -157,7 +141,15 @@ export function ProductionRequests() {
 
   return (
     <Stack spacing={3}>
-      <Box sx={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'space-between', gap: 2 }}>
+      <Box
+        sx={{
+          display: 'flex',
+          alignItems: { xs: 'flex-start', sm: 'flex-end' },
+          justifyContent: 'space-between',
+          gap: 2,
+          flexDirection: { xs: 'column', sm: 'row' },
+        }}
+      >
         <Box>
           <Typography variant="h5" gutterBottom>
             My Requests
@@ -166,7 +158,7 @@ export function ProductionRequests() {
             Track your requested materials. Updates automatically every 10 seconds.
           </Typography>
         </Box>
-        <FormControl size="small" sx={{ minWidth: 160 }}>
+        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 160 }, width: { xs: '100%', sm: 'auto' } }}>
           <InputLabel id="status-filter-label">Status</InputLabel>
           <Select<StatusFilter>
             labelId="status-filter-label"
@@ -203,7 +195,7 @@ export function ProductionRequests() {
             </Typography>
           </Box>
         ) : (
-          <TableContainer>
+          <TableContainer sx={{ overflowX: 'auto' }}>
             <Table>
               <TableHead>
                 <TableRow>
@@ -216,12 +208,9 @@ export function ProductionRequests() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map(({ line, requestedAt, isPlanned, unplannedStatus, rejectedReason }) => {
+                {rows.map(({ line, requestedAt, isPlanned }) => {
                   const chip = STATUS_CHIP[line.status];
                   const isRowPending = pendingLineId === line.id;
-                  // Unplanned requests carry a procurement result the team leader should see.
-                  const approval =
-                    !isPlanned && unplannedStatus ? UNPLANNED_CHIP[unplannedStatus] : null;
                   return (
                     <TableRow key={line.id} hover>
                       <TableCell>{line.material_code}</TableCell>
@@ -230,17 +219,8 @@ export function ProductionRequests() {
                       <TableCell>
                         <Stack direction="row" spacing={1} alignItems="center" flexWrap="wrap">
                           <Chip size="small" label={chip.label} color={chip.color} />
-                          {approval && (
-                            <Chip
-                              size="small"
-                              variant="outlined"
-                              color={approval.color}
-                              label={
-                                unplannedStatus === 'REJECTED' && rejectedReason
-                                  ? `${approval.label} · ${rejectedReason}`
-                                  : approval.label
-                              }
-                            />
+                          {!isPlanned && (
+                            <Chip size="small" variant="outlined" label="Unplanned" />
                           )}
                         </Stack>
                       </TableCell>

@@ -27,15 +27,22 @@ class PartNumberRead(BaseModel):
 
 
 class BomMaterialRead(BaseModel):
-    """A part number's BOM material (no plan / no stock figures).
+    """A part number's BOM material with current restriction state.
 
-    Used for an UNPLANNED part number, where there are no weekly plan numbers to
-    show — the team leader just adds the materials they need from the BOM.
+    Used for an UNPLANNED part number, where the team leader adds the materials
+    they need from the BOM.
     """
 
     material_code: str
     description: str | None
     uom: str | None
+    # Stock Control: a blocked (frozen) material can't be added even on an unplanned
+    # request (freeze is absolute). A max-cap remains visible here so the UI can
+    # show a capped-but-addable state.
+    frozen: bool = False
+    cap_qty: float | None = None
+    qty_weekly_remaining: float = 0.0
+    qty_weekly_used: float = 0.0
 
 
 class MaterialStockRead(BaseModel):
@@ -64,6 +71,10 @@ class PartMaterialPlanRead(BaseModel):
     qty_weekly_used: float  # this week's non-cancelled requests for this PN+material
     qty_weekly_fed: float  # this week's fed quantity (warehouse scans) for this PN+material
     qty_weekly_remaining: float  # 0 if frozen else max(total - used + adjustment, 0)
+    # Stock Control restriction state (admin). frozen -> Blocked; cap_qty set ->
+    # Max cap (weekly maximum). The team-leader BOM list renders these states.
+    frozen: bool = False
+    cap_qty: float | None = None
 
 
 class DailyPlanItemRead(BaseModel):

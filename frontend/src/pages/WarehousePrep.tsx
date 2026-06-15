@@ -399,12 +399,14 @@ export function WarehousePrep() {
             autoFocus
             autoComplete="off"
             disabled={scanMutation.isPending}
+            // Large, tap-friendly scan field for phones on the floor.
+            sx={{ '& input': { fontSize: { xs: '1.25rem', sm: '1rem' }, py: { xs: 2, sm: 1 } } }}
           />
           <TextField
             label="Qty (optional)"
             placeholder="Whole box"
             type="number"
-            sx={{ minWidth: 160 }}
+            sx={{ minWidth: { xs: '100%', sm: 160 } }}
             value={qty}
             onChange={(e) => setQty(e.target.value)}
             onKeyDown={handleHuKeyDown}
@@ -415,7 +417,7 @@ export function WarehousePrep() {
             variant="contained"
             onClick={submitScan}
             disabled={scanMutation.isPending || hu.trim() === ''}
-            sx={{ height: 56, px: 4 }}
+            sx={{ height: 56, px: 4, width: { xs: '100%', sm: 'auto' }, fontSize: '1.1rem' }}
           >
             Feed
           </Button>
@@ -469,23 +471,16 @@ export function WarehousePrep() {
                 {rows.map((item) => {
                   const chip = STATUS_CHIP[item.status];
                   const isOpen = expanded.has(item.request_line_id);
-                  // An unplanned request is locked to the warehouse until procurement
-                  // approves it: PENDING shows "Waiting procurement", REJECTED is greyed.
-                  // Either way it can't be fed (canEdit gates every feed action below).
-                  const pending = !item.is_planned && item.unplanned_status === 'PENDING';
-                  const rejected = !item.is_planned && item.unplanned_status === 'REJECTED';
-                  const locked = pending || rejected;
-                  const canEdit = OPEN_STATUSES.includes(item.status) && !locked;
+                  // Unplanned requests are feedable immediately in V1; the warehouse
+                  // only needs the normal open/closed status gating.
+                  const canEdit = OPEN_STATUSES.includes(item.status);
                   const pct =
                     item.qty_requested > 0
                       ? Math.min(100, (item.qty_fed / item.qty_requested) * 100)
                       : 0;
                   return (
                     <Fragment key={item.request_line_id}>
-                      <TableRow
-                        hover
-                        sx={rejected ? { opacity: 0.55 } : undefined}
-                      >
+                      <TableRow hover>
                         <TableCell>
                           <IconButton
                             size="small"
@@ -575,17 +570,7 @@ export function WarehousePrep() {
                         </TableCell>
                         <TableCell align="right">{item.qty_in_stock}</TableCell>
                         <TableCell>
-                          {pending ? (
-                            <Chip size="small" color="warning" label="Waiting procurement" />
-                          ) : rejected ? (
-                            <Chip
-                              size="small"
-                              variant="outlined"
-                              label={`Rejected${item.rejected_reason ? ` · ${item.rejected_reason}` : ''}`}
-                            />
-                          ) : (
-                            <Chip size="small" label={chip.label} color={chip.color} />
-                          )}
+                          <Chip size="small" label={chip.label} color={chip.color} />
                         </TableCell>
                         <TableCell>
                           <Typography variant="body2">{item.requested_by_name}</Typography>

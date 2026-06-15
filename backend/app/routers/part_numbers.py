@@ -87,8 +87,19 @@ def list_part_number_bom_materials(
         .where(Bom.part_number_id == part_number_id)
         .order_by(Bom.material_code)
     ).all()
+    # Freeze is absolute (blocks unplanned requests too); surface it so the BOM list
+    # can grey out blocked materials. Caps don't apply to unplanned requests.
+    figures = planning.weekly_figures(db, part_number_id)
     return [
-        BomMaterialRead(material_code=code, description=desc, uom=uom)
+        BomMaterialRead(
+            material_code=code,
+            description=desc,
+            uom=uom,
+            frozen=bool(figures[code].frozen) if code in figures else False,
+            cap_qty=figures[code].cap_qty if code in figures else None,
+            qty_weekly_remaining=figures[code].qty_weekly_remaining if code in figures else 0.0,
+            qty_weekly_used=figures[code].qty_weekly_used if code in figures else 0.0,
+        )
         for code, desc, uom in rows
     ]
 
@@ -126,6 +137,8 @@ def list_part_number_materials(
             qty_weekly_used=p.qty_weekly_used,
             qty_weekly_fed=p.qty_weekly_fed,
             qty_weekly_remaining=p.qty_weekly_remaining,
+            frozen=p.frozen,
+            cap_qty=p.cap_qty,
         )
         for p in planning.part_material_plan(db, part_number_id)
     ]

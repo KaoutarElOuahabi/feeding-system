@@ -4,7 +4,7 @@ consistent error handling.
 
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
@@ -29,7 +29,7 @@ from app.routers import (
     requests,
     setup,
     stock,
-    unplanned,
+    stock_control,
     users,
     warehouse,
 )
@@ -74,13 +74,13 @@ def create_app() -> FastAPI:
     app.include_router(materials.router)
     app.include_router(daily_plan.router)
     app.include_router(requests.router)
-    app.include_router(unplanned.router)
     app.include_router(warehouse.router)
     app.include_router(admin.router)
     app.include_router(procurement.router)
     app.include_router(control.router)
     app.include_router(imports.router)
     app.include_router(stock.router)
+    app.include_router(stock_control.router)
 
     # Serve the built React SPA (frontend/dist) as static files at "/". The Vite
     # build emits index.html plus a hashed /assets bundle, so we mount the assets
@@ -99,6 +99,30 @@ def create_app() -> FastAPI:
 
         @app.get("/", include_in_schema=False)
         def serve_spa() -> FileResponse:
+            return FileResponse(index_html)
+
+        # Catch-all, registered LAST (after every API router) so it only sees paths
+        # nothing else matched. A browser refresh on a client-side route like
+        # ``/board`` or ``/stock-control`` hits the server directly; without this it
+        # would 404. We return index.html so React Router can render the route.
+        # Real API paths (``/api/*``) and the static ``/assets`` bundle, plus the
+        # ``/health`` and ``/setup`` endpoints, must NOT be swallowed — an unknown
+        # one of those still gets the consistent JSON 404, not the SPA shell.
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa_fallback(full_path: str, request: Request) -> FileResponse:
+            # ``api_call`` is set by APIPrefixStripMiddleware for ``/api/*`` requests
+            # (the prefix is already stripped by the time routing reaches here), so an
+            # unknown API path returns the consistent JSON 404 instead of the SPA shell.
+            # Assets/health/setup are likewise never served the SPA.
+            path = (full_path or "").strip("/")
+            if (
+                request.scope.get("api_call")
+                or path.startswith("api/")
+                or path == "api"
+                or path.startswith("assets/")
+                or path in {"health", "setup"}
+            ):
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
             return FileResponse(index_html)
 
     return app

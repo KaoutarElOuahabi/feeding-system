@@ -39,7 +39,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import { useAuth } from '../auth/AuthContext';
-import { ALL_ROLES, SELF_SIGNUP_ROLES, roleLabel } from '../auth/roles';
+import { ALL_ROLES, roleLabel } from '../auth/roles';
 import type {
   AdminUser,
   AdminUserUpdate,
@@ -419,7 +419,7 @@ export function AdminUsers() {
             onChange={(e) => setCRole(e.target.value as Role)}
           >
             {/* Admin can create any role directly, including admin. */}
-            {[...SELF_SIGNUP_ROLES, 'admin' as Role].map((r) => (
+            {ALL_ROLES.map((r) => (
               <MenuItem key={r} value={r}>
                 {roleLabel(r)}
               </MenuItem>

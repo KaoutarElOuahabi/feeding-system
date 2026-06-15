@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { Link as RouterLink, Navigate, useNavigate } from 'react-router-dom';
+import { Navigate, useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import {
   Alert,
@@ -9,7 +9,6 @@ import {
   Button,
   CircularProgress,
   Container,
-  Link,
   Paper,
   TextField,
   Typography,
@@ -47,8 +46,11 @@ export function Login() {
   };
 
   return (
-    <Container maxWidth="xs" sx={{ display: 'flex', minHeight: '100vh', alignItems: 'center' }}>
-      <Paper elevation={3} sx={{ p: 4, width: '100%' }}>
+    <Container
+      maxWidth="xs"
+      sx={{ display: 'flex', minHeight: '100vh', alignItems: 'center', px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 4 } }}
+    >
+      <Paper elevation={3} sx={{ p: { xs: 3, sm: 4 }, width: '100%' }}>
         <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', mb: 2 }}>
           <Avatar sx={{ bgcolor: 'primary.main', mb: 1 }}>
             <LockOutlinedIcon />
@@ -95,12 +97,6 @@ export function Login() {
           >
             {submitting ? <CircularProgress size={24} color="inherit" /> : 'Sign in'}
           </Button>
-          <Typography variant="body2" align="center" sx={{ mt: 2 }}>
-            New here?{' '}
-            <Link component={RouterLink} to="/signup">
-              Create an account
-            </Link>
-          </Typography>
         </Box>
       </Paper>
     </Container>
