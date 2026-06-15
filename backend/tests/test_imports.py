@@ -86,6 +86,22 @@ def _upload(client, url, path, personnel_id):
         )
 
 
+def _upload_plan_and_wait(client, path, personnel_id) -> dict:
+    """Upload a plan (now a background import) and return its terminal status.
+
+    The endpoint returns 202 + job_id; under TestClient the BackgroundTask runs
+    before the upload call returns, so a single status poll already sees OK/FAILED.
+    """
+    resp = _upload(client, "/imports/plan", path, personnel_id)
+    assert resp.status_code == 202, resp.text
+    job_id = resp.json()["job_id"]
+    status_resp = client.get(
+        f"/imports/plan/status/{job_id}", headers=_auth(client, personnel_id)
+    )
+    assert status_resp.status_code == 200, status_resp.text
+    return status_resp.json()
+
+
 # --- LT10 upload ------------------------------------------------------------
 def test_lt10_upload_replaces_stock(client, seed_users, make_user, tmp_path):
     make_user("8000", "planner")
@@ -114,9 +130,7 @@ def test_plan_upload_loads_daily_plan(client, seed_users, make_user, tmp_path):
     path = tmp_path / "plan.xlsx"
     _make_plan_file(path)
 
-    resp = _upload(client, "/imports/plan", path, "8000")
-    assert resp.status_code == 200, resp.text
-    body = resp.json()
+    body = _upload_plan_and_wait(client, path, "8000")
     assert body["status"] == "OK"
     assert body["rows_loaded"] == 2  # 2 materials, 1 day
     assert "2 materials" in body["message"]
@@ -136,9 +150,9 @@ def test_plan_upload_accepts_material_as_fert_header(client, seed_users, make_us
     path = tmp_path / "plan_material.xlsx"
     _make_plan_file_material_header(path)
 
-    resp = _upload(client, "/imports/plan", path, "8000")
-    assert resp.status_code == 200, resp.text
-    assert resp.json()["rows_loaded"] == 2
+    body = _upload_plan_and_wait(client, path, "8000")
+    assert body["status"] == "OK"
+    assert body["rows_loaded"] == 2
 
     db = _TestingSession()
     try:
@@ -155,9 +169,9 @@ def test_bad_plan_file_does_not_partially_import(client, seed_users, make_user, 
     path = tmp_path / "bad.xlsx"
     _make_bad_file(path)
 
-    resp = _upload(client, "/imports/plan", path, "8000")
-    assert resp.status_code == 400
-    assert "ROH Planning" in resp.json()["detail"]
+    body = _upload_plan_and_wait(client, path, "8000")
+    assert body["status"] == "FAILED"
+    assert "ROH Planning" in body["message"]
 
     db = _TestingSession()
     try:
@@ -170,6 +184,12 @@ def test_bad_plan_file_does_not_partially_import(client, seed_users, make_user, 
     assert history[0]["status"] == "FAILED"
     assert history[0]["import_type"] == "plan"
     assert history[0]["imported_by_name"] == "User 8000"
+
+
+def test_plan_status_unknown_job_returns_404(client, seed_users, make_user):
+    make_user("8000", "planner")
+    r = client.get("/imports/plan/status/999999", headers=_auth(client, "8000"))
+    assert r.status_code == 404
 
 
 def test_non_excel_upload_rejected(client, seed_users, make_user, tmp_path):

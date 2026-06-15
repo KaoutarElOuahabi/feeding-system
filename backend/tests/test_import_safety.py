@@ -206,7 +206,9 @@ def test_plan_reimport_midweek_leaves_past_days_untouched(
             datetime(future.year, future.month, future.day): 330,
         },
     )
-    assert _upload(client, "/imports/plan", path, "1000").status_code == 200
+    # 202: the plan import now runs as a background task (it completes before the
+    # TestClient call returns, so the snapshot below sees the finished import).
+    assert _upload(client, "/imports/plan", path, "1000").status_code == 202
 
     rows = {r["plan_date"]: r for r in _snapshot(DailyPlan)}
     # The past (already-fed) day is identical — same id, same quantity, not deleted.
@@ -227,7 +229,7 @@ def test_plan_import_new_week_does_not_affect_previous_week(
 
     p1 = tmp_path / "week1.xlsx"
     _make_plan_file_for_dates(p1, {week1[0]: 10, week1[1]: 20})
-    assert _upload(client, "/imports/plan", p1, "1000").status_code == 200
+    assert _upload(client, "/imports/plan", p1, "1000").status_code == 202
     week1_before = [
         r for r in _snapshot(DailyPlan) if r["plan_date"] in {d.date() for d in week1}
     ]
@@ -235,7 +237,7 @@ def test_plan_import_new_week_does_not_affect_previous_week(
 
     p2 = tmp_path / "week2.xlsx"
     _make_plan_file_for_dates(p2, {week2[0]: 30, week2[1]: 40})
-    assert _upload(client, "/imports/plan", p2, "1000").status_code == 200
+    assert _upload(client, "/imports/plan", p2, "1000").status_code == 202
 
     after = {r["plan_date"]: r for r in _snapshot(DailyPlan)}
     # Week 1 rows survive the week-2 import completely unchanged...
@@ -257,7 +259,7 @@ def test_feed_history_is_immutable_across_plan_and_lt10_imports(
 
     plan = tmp_path / "plan.xlsx"
     _make_plan_file_for_dates(plan, {datetime(2026, 6, 8): 100})
-    assert _upload(client, "/imports/plan", plan, "1000").status_code == 200
+    assert _upload(client, "/imports/plan", plan, "1000").status_code == 202
     assert _snapshot(FeedHistory) == history_before, "plan import touched feed_history"
 
     lt10 = tmp_path / "lt10.xlsx"

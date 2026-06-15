@@ -22,7 +22,24 @@ class ImportLogRead(BaseModel):
     import_type: str | None
     source_file: str | None
     rows_loaded: int | None
-    status: str | None  # OK | FAILED
+    status: str | None  # PENDING | OK | FAILED
     message: str | None
     imported_by_name: str | None
     imported_at: datetime
+
+
+class PlanImportJob(BaseModel):
+    """202 response: the plan upload was accepted and is importing in the background."""
+
+    job_id: int
+    status: str  # "PENDING"
+
+
+class PlanImportStatus(BaseModel):
+    """Poll response for a background plan import (GET /imports/plan/status/{job_id})."""
+
+    job_id: int
+    status: str | None  # PENDING | OK | FAILED
+    rows_loaded: int | None
+    message: str | None
+    source_file: str | None

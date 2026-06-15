@@ -9,13 +9,26 @@ imports nothing and returns a clear 400, and every attempt is recorded in the lo
 import os
 import tempfile
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
-from sqlalchemy.orm import Session
+from fastapi import (
+    APIRouter,
+    BackgroundTasks,
+    Depends,
+    File,
+    HTTPException,
+    UploadFile,
+    status,
+)
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.database import get_db
 from app.core.security import require_role
 from app.models.users import User
-from app.schemas.imports import ImportLogRead, ImportResult
+from app.schemas.imports import (
+    ImportLogRead,
+    ImportResult,
+    PlanImportJob,
+    PlanImportStatus,
+)
 from app.services import imports as imports_service
 
 # The feeding person (planner) loads the new week; admin can do it too.
@@ -53,20 +66,60 @@ def _save_upload(file: UploadFile) -> str:
     return path
 
 
-@router.post("/plan", response_model=ImportResult)
+@router.post("/plan", response_model=PlanImportJob, status_code=status.HTTP_202_ACCEPTED)
 def upload_plan(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(...),
     current_user: User = Depends(require_import),
     db: Session = Depends(get_db),
-) -> ImportResult:
-    """Upload the weekly plan Excel (ROH Planning sheet)."""
+) -> PlanImportJob:
+    """Accept the weekly plan Excel and import it in the background.
+
+    A real plan (≈1900 rows / 35 lines) takes longer than the platform's request
+    timeout, so we return 202 immediately with a ``job_id`` and run the import in
+    a BackgroundTask. The client polls ``GET /imports/plan/status/{job_id}``.
+    """
     path = _save_upload(file)
-    try:
-        return imports_service.run_plan_import(
-            db, path, file.filename or "upload.xlsx", current_user.id
+    source_file = file.filename or "upload.xlsx"
+    job_id = imports_service.create_pending_import(
+        db, import_type="plan", source_file=source_file, user_id=current_user.id
+    )
+    # The request session closes when this returns, so the job needs its own
+    # session bound to the SAME engine (works for prod and the test DB override).
+    # The background task owns the temp file from here and deletes it when done.
+    session_factory = sessionmaker(
+        bind=db.get_bind(), autoflush=False, expire_on_commit=False, class_=Session
+    )
+    background_tasks.add_task(
+        imports_service.run_plan_import_job,
+        session_factory,
+        job_id,
+        path,
+        source_file,
+        current_user.id,
+    )
+    return PlanImportJob(job_id=job_id, status="PENDING")
+
+
+@router.get("/plan/status/{job_id}", response_model=PlanImportStatus)
+def plan_import_status(
+    job_id: int,
+    current_user: User = Depends(require_import),
+    db: Session = Depends(get_db),
+) -> PlanImportStatus:
+    """Poll a background plan import: PENDING while running, then OK or FAILED."""
+    row = imports_service.get_plan_import_status(db, job_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="Import job not found."
         )
-    finally:
-        _cleanup(path)
+    return PlanImportStatus(
+        job_id=row.id,
+        status=row.status,
+        rows_loaded=row.rows_loaded,
+        message=row.message,
+        source_file=row.source_file,
+    )
 
 
 @router.post("/lt10", response_model=ImportResult)

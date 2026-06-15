@@ -9,18 +9,22 @@ Material codes are always strings (leading zeros matter). Imports are atomic —
 caller runs them inside one transaction, so a validation error leaves no partial data.
 """
 
+import os
 from datetime import datetime
 from typing import NoReturn
 
 import pandas as pd
+import structlog
 from fastapi import HTTPException, status
 from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, sessionmaker
 
 from app.models.stock import StockImportLog
 from app.models.users import User
 from app.schemas.imports import ImportLogRead, ImportResult
+
+logger = structlog.get_logger()
 
 # --- LT10 stock -------------------------------------------------------------
 LT10_SHEET = 0  # first sheet
@@ -477,6 +481,95 @@ def run_plan_import(
         rows_loaded=rows,
         message=message,
     )
+
+
+# ---------------------------------------------------------------------------
+# Background plan import (Stage V1 — large plans exceed the request timeout)
+# ---------------------------------------------------------------------------
+# A real weekly plan (≈1900 rows / 35 lines) takes longer than the platform's
+# HTTP request timeout, so the upload endpoint returns 202 immediately and runs
+# the import in a BackgroundTask. The job records its outcome on a PENDING
+# ``stock_import_log`` row (its id is the job_id the client polls).
+def create_pending_import(
+    db: Session, *, import_type: str, source_file: str, user_id: int | None
+) -> int:
+    """Insert a PENDING log row and return its id (the job_id)."""
+    row = StockImportLog(
+        import_type=import_type,
+        source_file=source_file,
+        rows_loaded=0,
+        status="PENDING",
+        message="Import queued…",
+        imported_by=user_id,
+    )
+    db.add(row)
+    db.commit()
+    db.refresh(row)
+    return row.id
+
+
+def _finish_import(
+    db: Session, job_id: int, *, status: str, rows: int, message: str
+) -> None:
+    """Flip the PENDING job row to its terminal state (OK/FAILED)."""
+    row = db.get(StockImportLog, job_id)
+    if row is not None:
+        row.status = status
+        row.rows_loaded = rows
+        row.message = message
+        db.commit()
+
+
+def _cleanup_temp(path: str) -> None:
+    """Best-effort delete of the temp upload once the job is done."""
+    try:
+        os.unlink(path)
+    except OSError:
+        pass
+
+
+def run_plan_import_job(
+    session_factory: sessionmaker,
+    job_id: int,
+    filepath: str,
+    source_file: str,
+    user_id: int | None,
+) -> None:
+    """BackgroundTask worker: import the plan on its OWN session and record the
+    result on the PENDING ``job_id`` row. Never raises — the outcome lives in the
+    log so the client learns it by polling. Always deletes the temp upload.
+
+    The request's session is already closed by the time this runs, so the caller
+    passes a sessionmaker bound to the same engine (works in prod and under the
+    test DB override).
+    """
+    db = session_factory()
+    try:
+        try:
+            daily_df, bom_df = read_plan(filepath)
+            summary = upsert_plan(db.connection(), daily_df, bom_df)
+        except Exception as exc:  # noqa: BLE001 — any failure marks the job FAILED
+            db.rollback()
+            logger.warning("plan_import_failed", job_id=job_id, error=str(exc))
+            _finish_import(db, job_id, status="FAILED", rows=0, message=str(exc))
+            return
+        rows = summary["daily_rows"]
+        message = (
+            f"{rows} rows, week {summary['date_start']:%b %d}–{summary['date_end']:%b %d}, "
+            f"{summary['lines']} lines, {summary['materials']} materials"
+        )
+        _finish_import(db, job_id, status="OK", rows=rows, message=message)
+    finally:
+        db.close()
+        _cleanup_temp(filepath)
+
+
+def get_plan_import_status(db: Session, job_id: int) -> StockImportLog | None:
+    """The plan import log row for ``job_id``, or None if unknown/not a plan."""
+    row = db.get(StockImportLog, job_id)
+    if row is None or row.import_type != "plan":
+        return None
+    return row
 
 
 def import_history(db: Session, limit: int = 50) -> list[ImportLogRead]:

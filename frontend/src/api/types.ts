@@ -347,6 +347,21 @@ export interface ImportResult {
   message: string;
 }
 
+// 202 response when a weekly-plan upload is accepted for background import.
+export interface PlanImportJob {
+  job_id: number;
+  status: string; // "PENDING"
+}
+
+// Poll response for a background plan import.
+export interface PlanImportStatus {
+  job_id: number;
+  status: string | null; // PENDING | OK | FAILED
+  rows_loaded: number | null;
+  message: string | null;
+  source_file: string | null;
+}
+
 // One row of the import history (plan + LT10), newest first.
 export interface ImportLogRow {
   id: number;
