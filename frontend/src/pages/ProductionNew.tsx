@@ -50,8 +50,6 @@ import type {
   BomMaterial,
   PartMaterialPlan,
   PartNumber,
-  ProcurementRequest,
-  ProcurementRequestCreate,
   ProductionLine,
   ProductionRequest,
   RequestCreate,
