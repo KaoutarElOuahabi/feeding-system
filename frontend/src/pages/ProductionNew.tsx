@@ -240,7 +240,7 @@ export function ProductionNew() {
     },
   });
 
-  // The selected PN, and whether it's unplanned (not in today's plan). Unplanned
+  // The selected PN, and whether it's unplanned (not in the active week's plan).
   // PNs load their materials from the BOM instead of the weekly-plan endpoint.
   const selectedPart = useMemo(
     () => (partsQuery.data ?? []).find((p) => p.id === partId),
@@ -475,7 +475,7 @@ export function ProductionNew() {
               >
                 {/* Planned PNs first (green), then unplanned from the BOM (grey). */}
                 {(partsQuery.data ?? []).filter((p) => p.planned_today).length > 0 && (
-                  <ListSubheader>Planned today</ListSubheader>
+                  <ListSubheader>Planned this week</ListSubheader>
                 )}
                 {(partsQuery.data ?? [])
                   .filter((p) => p.planned_today)
@@ -492,7 +492,7 @@ export function ProductionNew() {
                     </MenuItem>
                   ))}
                 {(partsQuery.data ?? []).filter((p) => !p.planned_today).length > 0 && (
-                  <ListSubheader>Not in today's plan</ListSubheader>
+                  <ListSubheader>Not in this week's plan</ListSubheader>
                 )}
                 {(partsQuery.data ?? [])
                   .filter((p) => !p.planned_today)
@@ -554,7 +554,7 @@ export function ProductionNew() {
 
             {isUnplanned && partId !== '' && (
               <Alert severity="info" sx={{ mb: 2 }}>
-                This part number isn't in today's plan. Pick the materials you need from its
+                This part number isn't in this week's plan. Pick the materials you need from its
                 BOM and send — it goes to the warehouse's <strong>Unplanned</strong> queue.
               </Alert>
             )}

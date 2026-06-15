@@ -21,7 +21,7 @@ class PartNumberRead(BaseModel):
     production_line_id: int
     description: str | None
     # True if this PN has a daily_plan entry for today on its line. The New Request
-    # screen groups PNs into "Planned today" vs "Not in today's plan"; picking an
+    # screen groups PNs into "Planned this week" vs "Not in this week's plan"; picking an
     # unplanned one sends an unplanned request (materials still load from the BOM).
     planned_today: bool = False
 

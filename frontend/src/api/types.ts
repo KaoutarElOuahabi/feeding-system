@@ -63,11 +63,11 @@ export interface PartNumber {
   part_number: string;
   production_line_id: number;
   description: string | null;
-  planned_today: boolean; // has a daily_plan row today -> grouped under "Planned today"
+  planned_today: boolean; // has a daily_plan row in the active week -> grouped under "Planned this week"
 }
 
 // A part number's BOM material (no plan/stock figures) — used to build an
-// UNPLANNED request when the chosen PN isn't planned today.
+// UNPLANNED request when the chosen PN isn't planned this week.
 export interface BomMaterial {
   material_code: string;
   description: string | null;
@@ -174,7 +174,7 @@ export interface ProductionRequest {
   part_number_id: number | null;
   requested_by: number;
   note: string | null;
-  is_planned: boolean; // false = unplanned request (PN not in today's plan)
+  is_planned: boolean; // false = unplanned request (PN not in this week's plan)
   unplanned_status: UnplannedStatus | null; // procurement gate (unplanned only)
   approved_at: string | null;
   rejected_reason: string | null;
@@ -214,7 +214,7 @@ export interface WarehouseQueueItem {
   requested_by_name: string; // who raised the request (traceability)
   requested_by_personnel_id: string;
   status: RequestLineStatus;
-  is_planned: boolean; // false = unplanned request (PN not in today's plan)
+  is_planned: boolean; // false = unplanned request (PN not in this week's plan)
   // Procurement gate for unplanned rows: PENDING (locked), APPROVED (feedable,
   // timer from approved_at), REJECTED (greyed, with reason). Null for planned rows.
   unplanned_status: UnplannedStatus | null;

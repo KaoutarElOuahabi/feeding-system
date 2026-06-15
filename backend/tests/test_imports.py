@@ -1,6 +1,6 @@
 """Stage E — in-app upload (plan + LT10) and the stock-history view."""
 
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 
 from app.models.master_data import DailyPlan
 from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
@@ -180,6 +180,32 @@ def test_plan_import_summary_reports_week_scope(make_user, tmp_path):
         assert summary["replaced_dates"] == [date(2026, 6, 8)]
     finally:
         db.close()
+
+
+def test_part_numbers_are_flagged_planned_when_active_week_has_plan(client, seed_users, make_user, catalog):
+    """A PN should be considered planned when the active week contains plan data."""
+    make_user("8000", "admin")
+    db = _TestingSession()
+    try:
+        db.add(
+            DailyPlan(
+                plan_date=datetime.now(UTC).date() + timedelta(days=1),
+                production_line_id=catalog["line_active_id"],
+                part_number_id=catalog["part_number_id"],
+                material_code="M1",
+                qty_needed_today=10,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    resp = client.get(
+        f"/part-numbers?line_id={catalog['line_active_id']}",
+        headers=_auth(client, "8000"),
+    )
+    assert resp.status_code == 200, resp.text
+    assert any(item["part_number"] == "PN-1" and item["planned_today"] for item in resp.json())
 
 
 # --- Validation -------------------------------------------------------------

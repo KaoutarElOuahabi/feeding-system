@@ -7,6 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
+from app.core.dates import plan_week_range
 from app.core.security import get_current_user
 from app.models.master_data import Bom, DailyPlan, Material, PartNumber
 from app.models.users import User
@@ -23,10 +24,10 @@ def list_part_numbers(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[PartNumberRead]:
-    """The line's part numbers, each flagged whether it's planned for today.
+    """The line's part numbers, each flagged whether it's planned for the active week.
 
-    ``planned_today`` lets the New Request screen split PNs into "Planned today"
-    and "Not in today's plan" groups.
+    ``planned_today`` lets the New Request screen split PNs into "Planned this week"
+    and "Not in this week's plan" groups.
     """
     parts = list(
         db.scalars(
@@ -36,12 +37,14 @@ def list_part_numbers(
         ).all()
     )
     today = datetime.now(UTC).date()
+    plan_start, plan_end = plan_week_range(today)
     planned_pn_ids = set(
         db.scalars(
             select(DailyPlan.part_number_id)
             .where(
                 DailyPlan.production_line_id == line_id,
-                DailyPlan.plan_date == today,
+                DailyPlan.plan_date >= plan_start,
+                DailyPlan.plan_date < plan_end,
             )
             .distinct()
         ).all()
@@ -69,7 +72,7 @@ def list_part_number_bom_materials(
 ) -> list[BomMaterialRead]:
     """The PN's full BOM materials, for building an UNPLANNED request.
 
-    No plan/stock figures — used when the chosen PN isn't planned today, so the
+    No plan/stock figures — used when the chosen PN isn't planned this week, so the
     team leader picks straight from the BOM.
     """
     part = db.get(PartNumber, part_number_id)

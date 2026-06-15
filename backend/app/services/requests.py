@@ -61,18 +61,21 @@ def _frozen_materials(
 
 
 def _pn_planned_today(db: Session, line_id: int, part_number_id: int) -> bool:
-    """True if this part number has a daily_plan entry for today on this line.
+    """True if this part number has a daily-plan entry for the active week on this line.
 
-    Drives ``Request.is_planned``: a PN with no plan today is an unplanned request.
+    Drives ``Request.is_planned``: a PN with no active-week plan is treated as an
+    unplanned request.
     """
     today = datetime.now(UTC).date()
+    plan_start, plan_end = plan_week_range(today)
     return (
         db.scalar(
             select(DailyPlan.id)
             .where(
                 DailyPlan.production_line_id == line_id,
                 DailyPlan.part_number_id == part_number_id,
-                DailyPlan.plan_date == today,
+                DailyPlan.plan_date >= plan_start,
+                DailyPlan.plan_date < plan_end,
             )
             .limit(1)
         )
