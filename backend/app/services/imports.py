@@ -10,7 +10,7 @@ caller runs them inside one transaction, so a validation error leaves no partial
 """
 
 import os
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from typing import NoReturn
 
 import pandas as pd
@@ -20,6 +20,7 @@ from sqlalchemy import select, text
 from sqlalchemy.engine import Connection
 from sqlalchemy.orm import Session, sessionmaker
 
+from app.core.dates import week_start
 from app.models.stock import StockImportLog
 from app.models.users import User
 from app.schemas.imports import ImportLogRead, ImportResult
@@ -264,6 +265,11 @@ def upsert_plan(conn: Connection, daily_df: pd.DataFrame, bom_df: pd.DataFrame) 
     re-importing the same week is safe and replaces the old plan.
     """
     dates_in_file = sorted(daily_df["plan_date"].unique())
+    week_starts = sorted({week_start(d) for d in dates_in_file})
+    week_start_date = week_starts[0] if week_starts else None
+    week_end_date = (
+        week_start_date + timedelta(days=6) if week_start_date is not None else None
+    )
 
     line_ids: dict[str, int] = {}
     for line_name in bom_df["line_name"].unique():
@@ -330,6 +336,9 @@ def upsert_plan(conn: Connection, daily_df: pd.DataFrame, bom_df: pd.DataFrame) 
             )
             new_bom += 1
 
+    # Replace only the dates present in this import for the week(s) it covers.
+    # That keeps mid-week changes scoped to the future dates you actually changed,
+    # while leaving the rest of the same week intact unless it is explicitly updated.
     for d in dates_in_file:
         conn.execute(text("DELETE FROM daily_plan WHERE plan_date = :d"), {"d": d})
 
@@ -364,6 +373,10 @@ def upsert_plan(conn: Connection, daily_df: pd.DataFrame, bom_df: pd.DataFrame) 
         "new_bom": new_bom,
         "date_start": dates_in_file[0],
         "date_end": dates_in_file[-1],
+        "week_start": week_start_date,
+        "week_end": week_end_date,
+        "weeks_covered": len(week_starts),
+        "replaced_dates": dates_in_file,
     }
 
 
@@ -461,7 +474,7 @@ def run_plan_import(
 
     rows = summary["daily_rows"]
     message = (
-        f"{rows} rows, week {summary['date_start']:%b %d}–{summary['date_end']:%b %d}, "
+        f"{rows} rows, week {summary['week_start']:%b %d}–{summary['week_end']:%b %d}, "
         f"{summary['lines']} lines, {summary['materials']} materials"
     )
     log_import(
@@ -555,7 +568,7 @@ def run_plan_import_job(
             return
         rows = summary["daily_rows"]
         message = (
-            f"{rows} rows, week {summary['date_start']:%b %d}–{summary['date_end']:%b %d}, "
+            f"{rows} rows, week {summary['week_start']:%b %d}–{summary['week_end']:%b %d}, "
             f"{summary['lines']} lines, {summary['materials']} materials"
         )
         _finish_import(db, job_id, status="OK", rows=rows, message=message)

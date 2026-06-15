@@ -2,7 +2,6 @@
 
 from functools import lru_cache
 
-from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -56,18 +55,17 @@ class Settings(BaseSettings):
     login_rate_limit: str = "5/minute"
 
     # --- CORS -------------------------------------------------------------
-    cors_origins: list[str] = ["http://localhost:5173"]
+    cors_origins: str | list[str] = "http://localhost:5173"
 
     # --- Error tracking (wired in a later phase) --------------------------
     sentry_dsn: str | None = None
 
-    @field_validator("cors_origins", mode="before")
-    @classmethod
-    def _split_cors_origins(cls, value: object) -> object:
-        """Allow a comma-separated string in the env var, not just a JSON array."""
-        if isinstance(value, str):
-            return [origin.strip() for origin in value.split(",") if origin.strip()]
-        return value
+    @property
+    def cors_origins_list(self) -> list[str]:
+        """Normalise the configured CORS origins into a list for FastAPI."""
+        if isinstance(self.cors_origins, list):
+            return self.cors_origins
+        return [origin.strip() for origin in str(self.cors_origins).split(",") if origin.strip()]
 
     @property
     def sqlalchemy_database_uri(self) -> str:

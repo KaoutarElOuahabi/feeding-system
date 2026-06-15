@@ -1,6 +1,6 @@
 """Stage E — in-app upload (plan + LT10) and the stock-history view."""
 
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 
 from app.models.master_data import DailyPlan
 from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from sqlalchemy import select
 
+from app.services.imports import read_plan, upsert_plan
 from tests.conftest import _TestingSession, access_token, plan_budget_day
 
 
@@ -159,6 +160,24 @@ def test_plan_upload_accepts_material_as_fert_header(client, seed_users, make_us
         # 'ROH & HALB' is the raw material — FERT ('Material' header) must not leak into it.
         codes = {r.material_code for r in db.scalars(select(DailyPlan)).all()}
         assert codes == {"0001", "0002"}
+    finally:
+        db.close()
+
+
+def test_plan_import_summary_reports_week_scope(make_user, tmp_path):
+    """Plan imports should report the week they affect, keeping week buckets explicit."""
+    make_user("8000", "planner")
+    path = tmp_path / "plan_scope.xlsx"
+    _make_plan_file(path)
+
+    daily_df, bom_df = read_plan(str(path))
+    db = _TestingSession()
+    try:
+        summary = upsert_plan(db.connection(), daily_df, bom_df)
+        assert summary["week_start"] == date(2026, 6, 8)
+        assert summary["week_end"] == date(2026, 6, 14)
+        assert summary["weeks_covered"] == 1
+        assert summary["replaced_dates"] == [date(2026, 6, 8)]
     finally:
         db.close()
 
