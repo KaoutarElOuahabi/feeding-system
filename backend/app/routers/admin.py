@@ -7,7 +7,7 @@ Minimal for Stage A. The full admin UI (Stage D) and the procurement role
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -88,8 +88,15 @@ def list_users(db: Session = Depends(get_db)) -> list[AdminUserRead]:
 @router.post("/users", response_model=AdminUserRead, status_code=status.HTTP_201_CREATED)
 def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> AdminUserRead:
     """Create an account directly — active immediately, no approval step."""
+    personnel_id = payload.personnel_id.strip()
+    full_name = " ".join(payload.full_name.split())
+    if not personnel_id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Personnel ID cannot be empty")
+    if not full_name:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Full name cannot be empty")
+
     existing = db.scalar(
-        select(User).where(User.personnel_id == payload.personnel_id)
+        select(User).where(func.lower(User.personnel_id) == personnel_id.lower())
     )
     if existing is not None:
         raise HTTPException(
@@ -97,8 +104,8 @@ def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> Admi
             "An account with this personnel ID already exists",
         )
     user = User(
-        personnel_id=payload.personnel_id,
-        full_name=payload.full_name,
+        personnel_id=personnel_id,
+        full_name=full_name,
         password_hash=hash_password(payload.password),
         role=payload.role,
         status=UserStatus.ACTIVE,
@@ -133,7 +140,10 @@ def update_user(
             )
 
     if payload.full_name is not None:
-        user.full_name = payload.full_name
+        full_name = " ".join(payload.full_name.split())
+        if not full_name:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Full name cannot be empty")
+        user.full_name = full_name
     if payload.role is not None:
         user.role = payload.role
     if payload.status is not None:
