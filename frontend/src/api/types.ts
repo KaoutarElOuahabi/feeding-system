@@ -20,6 +20,11 @@ export interface User {
 
 // A user as shown on the admin page, with assigned production lines.
 export interface AdminUser extends User {
+  last_login_at: string | null;
+  last_seen_at: string | null;
+  session_started_at: string | null;
+  online: boolean;
+  active_seconds: number | null;
   lines: ProductionLine[];
 }
 

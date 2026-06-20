@@ -55,6 +55,11 @@ class AdminUserRead(BaseModel):
     status: str
     is_active: bool
     created_at: datetime
+    last_login_at: datetime | None = None
+    last_seen_at: datetime | None = None
+    session_started_at: datetime | None = None
+    online: bool = False
+    active_seconds: int | None = None
     lines: list[ProductionLineRead] = Field(default_factory=list)
 
 

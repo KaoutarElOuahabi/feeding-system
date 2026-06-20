@@ -1,5 +1,7 @@
 """Authentication endpoints: login and token refresh."""
 
+from datetime import UTC, datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -62,6 +64,13 @@ def login(request: Request, payload: LoginRequest, db: Session = Depends(get_db)
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Your account has been deactivated. Please contact an administrator.",
         )
+
+    now = datetime.now(UTC).replace(tzinfo=None)
+    user.last_login_at = now
+    user.last_seen_at = now
+    user.session_started_at = now
+    db.commit()
+
     return _issue_tokens(user)
 
 

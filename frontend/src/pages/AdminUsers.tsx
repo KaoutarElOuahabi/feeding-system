@@ -59,6 +59,18 @@ function formatDate(iso: string): string {
   return Number.isNaN(d.getTime()) ? iso : d.toLocaleDateString();
 }
 
+function formatDuration(totalSeconds: number | null): string {
+  if (totalSeconds === null || totalSeconds < 0) {
+    return '—';
+  }
+  const hours = Math.floor(totalSeconds / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  if (hours > 0) {
+    return `${hours}h ${minutes}m`;
+  }
+  return `${minutes}m`;
+}
+
 export function AdminUsers() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
@@ -263,6 +275,7 @@ export function AdminUsers() {
                     <TableCell>User</TableCell>
                     <TableCell>Role</TableCell>
                     <TableCell>Status</TableCell>
+                    <TableCell>Presence</TableCell>
                     <TableCell align="center">Active</TableCell>
                     <TableCell>Lines</TableCell>
                     <TableCell align="right">Actions</TableCell>
@@ -314,6 +327,23 @@ export function AdminUsers() {
                             label={u.status}
                             variant={u.status === 'rejected' ? 'outlined' : 'filled'}
                           />
+                        </TableCell>
+                        <TableCell>
+                          {u.online ? (
+                            <Stack spacing={0.25}>
+                              <Chip size="small" color="success" label="Online" sx={{ width: 'fit-content' }} />
+                              <Typography variant="caption" color="text.secondary">
+                                Active: {formatDuration(u.active_seconds)}
+                              </Typography>
+                            </Stack>
+                          ) : (
+                            <Stack spacing={0.25}>
+                              <Chip size="small" variant="outlined" label="Offline" sx={{ width: 'fit-content' }} />
+                              <Typography variant="caption" color="text.secondary">
+                                Last login: {u.last_login_at ? formatDate(u.last_login_at) : '—'}
+                              </Typography>
+                            </Stack>
+                          )}
                         </TableCell>
                         <TableCell align="center">
                           <Switch
