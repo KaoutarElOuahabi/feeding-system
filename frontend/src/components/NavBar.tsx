@@ -38,25 +38,25 @@ const UNPLANNED_REFRESH_MS = 5_000;
 // planner / manager keep their DB role but have no UI pages in V1.
 const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   team_leader: [
-    { label: 'New Request', path: '/production/new' },
-    { label: 'My Requests', path: '/production/requests' },
+    { label: 'New Request', path: '/app/production/new' },
+    { label: 'My Requests', path: '/app/production/requests' },
   ],
   logistics: [
-    { label: 'Planned', path: '/board' },
-    { label: 'Unplanned', path: '/unplanned' },
-    { label: 'Warehouse', path: '/warehouse' },
-    { label: 'History', path: '/history' },
+    { label: 'Planned', path: '/app/board' },
+    { label: 'Unplanned', path: '/app/unplanned' },
+    { label: 'Warehouse', path: '/app/warehouse' },
+    { label: 'History', path: '/app/history' },
   ],
   procurement: [
-    { label: 'Unplanned Approvals', path: '/unplanned-approvals' },
-    { label: 'Control List', path: '/control' },
-    { label: 'Stock Control', path: '/stock-control' },
-    { label: 'Import', path: '/import' },
-    { label: 'Stock History', path: '/stock-history' },
+    { label: 'Unplanned Approvals', path: '/app/unplanned-approvals' },
+    { label: 'Control List', path: '/app/control' },
+    { label: 'Stock Control', path: '/app/stock-control' },
+    { label: 'Import', path: '/app/import' },
+    { label: 'Stock History', path: '/app/stock-history' },
   ],
   planner: [],
   manager: [],
-  admin: [{ label: 'Users', path: '/admin/users' }],
+  admin: [{ label: 'Users', path: '/app/admin/users' }],
 };
 
 function initials(name: string): string {
@@ -141,7 +141,7 @@ export function NavBar() {
                     onClick={() => go(item.path)}
                   >
                     <ListItemText primary={item.label} />
-                    {item.path === '/unplanned' && unplannedCount > 0 && (
+                    {item.path === '/app/unplanned' && unplannedCount > 0 && (
                       <Badge color="error" badgeContent={unplannedCount} max={99} />
                     )}
                   </ListItemButton>
@@ -179,7 +179,7 @@ export function NavBar() {
                   key={item.path}
                   value={item.path}
                   label={
-                    item.path === '/unplanned' ? (
+                    item.path === '/app/unplanned' ? (
                       <Badge
                         color="error"
                         badgeContent={unplannedCount}

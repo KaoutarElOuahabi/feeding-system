@@ -31,13 +31,13 @@ export function roleLabel(role: Role): string {
 export function homePathForRole(role: Role): string {
   switch (role) {
     case 'team_leader':
-      return '/production/new';
+      return '/app/production/new';
     case 'logistics':
-      return '/warehouse';
+      return '/app/warehouse';
     case 'procurement':
-      return '/unplanned-approvals';
+      return '/app/unplanned-approvals';
     case 'admin':
-      return '/admin/users';
+      return '/app/admin/users';
     default:
       // planner / manager have no dedicated screens in V1.
       return '/';

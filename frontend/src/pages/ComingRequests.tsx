@@ -345,7 +345,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   }
 
   function openScan(item: WarehouseQueueItem) {
-    navigate(`/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`);
+    navigate(`/app/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`);
   }
 
   const emptyText = allRows.length === 0

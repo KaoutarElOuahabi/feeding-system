@@ -40,7 +40,7 @@ export default function App() {
           }
         />
         <Route
-          path="/production/new"
+          path="/app/production/new"
           element={
             <ProtectedRoute allowedRoles={['team_leader']}>
               <ProductionNew />
@@ -48,7 +48,7 @@ export default function App() {
           }
         />
         <Route
-          path="/production/requests"
+          path="/app/production/requests"
           element={
             <ProtectedRoute allowedRoles={['team_leader']}>
               <ProductionRequests />
@@ -56,7 +56,7 @@ export default function App() {
           }
         />
         <Route
-          path="/board"
+          path="/app/board"
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
               <ComingRequests planned />
@@ -64,7 +64,7 @@ export default function App() {
           }
         />
         <Route
-          path="/unplanned"
+          path="/app/unplanned"
           element={
             <ProtectedRoute allowedRoles={['logistics', 'admin']}>
               <ComingRequests planned={false} />
@@ -72,7 +72,7 @@ export default function App() {
           }
         />
         <Route
-          path="/warehouse"
+          path="/app/warehouse"
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
               <WarehousePrep />
@@ -80,7 +80,7 @@ export default function App() {
           }
         />
         <Route
-          path="/history"
+          path="/app/history"
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
               <History />
@@ -88,7 +88,7 @@ export default function App() {
           }
         />
         <Route
-          path="/control"
+          path="/app/control"
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ControlList />
@@ -96,7 +96,7 @@ export default function App() {
           }
         />
         <Route
-          path="/stock-control"
+          path="/app/stock-control"
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <StockControl />
@@ -104,7 +104,7 @@ export default function App() {
           }
         />
         <Route
-          path="/import"
+          path="/app/import"
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ImportPage />
@@ -112,7 +112,7 @@ export default function App() {
           }
         />
         <Route
-          path="/stock-history"
+          path="/app/stock-history"
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <StockHistory />
@@ -120,7 +120,7 @@ export default function App() {
           }
         />
         <Route
-          path="/admin/users"
+          path="/app/admin/users"
           element={
             <ProtectedRoute allowedRoles={['admin']}>
               <AdminUsers />
@@ -128,7 +128,7 @@ export default function App() {
           }
         />
         <Route
-          path="/unplanned-approvals"
+          path="/app/unplanned-approvals"
           element={
             <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <UnplannedApprovals />
