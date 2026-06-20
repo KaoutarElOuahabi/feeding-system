@@ -2,7 +2,7 @@
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 import app.models  # noqa: F401
 from app.core.database import Base
@@ -166,6 +166,35 @@ def test_material_kpi_scopes_by_part_number(client, seed_users, catalog):
     assert body["week_planned"] > 0
     assert body["fed_this_week"] == 0.0
     assert body["still_to_feed"] == body["week_planned"]
+
+
+def test_material_kpi_fed_uses_scan_timestamp_not_request_timestamp(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"], qty=4)
+
+    # Feed now (this week), then age the request creation date into the past week.
+    scan = client.post(
+        "/warehouse/scan",
+        json={"hu": "HU-A01", "qty": 2},
+        headers=_auth(client, "9001"),
+    )
+    assert scan.status_code == 200, scan.text
+
+    db = _TestingSession()
+    try:
+        req = db.scalar(select(Request).order_by(Request.id.desc()).limit(1))
+        assert req is not None
+        req.created_at = datetime.now(UTC).replace(tzinfo=None) - timedelta(days=9)
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.get(
+        f"/warehouse/material-kpi?material_code=M1&line_id={catalog['line_active_id']}",
+        headers=_auth(client, "9001"),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["fed_this_week"] >= 2.0
 
 
 def test_queue_returns_sent_lines_with_stock(client, seed_users, catalog):

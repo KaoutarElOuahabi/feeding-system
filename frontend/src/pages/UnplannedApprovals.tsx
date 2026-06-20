@@ -18,6 +18,7 @@ import CancelIcon from '@mui/icons-material/Cancel';
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type { UnplannedApprovalItem, UnplannedApprovalLine } from '../api/types';
+import type { UnplannedApproveRequest } from '../api/types';
 
 const REFRESH_INTERVAL_MS = 10_000;
 
@@ -33,6 +34,8 @@ function formatTimestamp(iso: string): string {
 export function UnplannedApprovals() {
   const queryClient = useQueryClient();
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
+  // Editable procurement quantities per request_line_id: request_id -> line_id -> value.
+  const [qtyDrafts, setQtyDrafts] = useState<Record<number, Record<number, string>>>({});
   // The request being rejected (drives the reason dialog) and the chosen reason.
   const [rejecting, setRejecting] = useState<UnplannedApprovalItem | null>(null);
   const [reason, setReason] = useState<string>(REJECT_REASONS[0]);
@@ -54,8 +57,8 @@ export function UnplannedApprovals() {
   }
 
   const approveMutation = useMutation({
-    mutationFn: async (requestId: number) => {
-      await apiClient.post(`/warehouse/requests/${requestId}/approve`);
+    mutationFn: async ({ requestId, payload }: { requestId: number; payload: UnplannedApproveRequest }) => {
+      await apiClient.post(`/warehouse/requests/${requestId}/approve`, payload);
     },
     onSuccess: () => {
       setToast({ msg: 'Request approved — the warehouse can now feed it.', severity: 'success' });
@@ -79,7 +82,48 @@ export function UnplannedApprovals() {
   });
 
   const pendingId =
-    approveMutation.isPending ? approveMutation.variables : null;
+    approveMutation.isPending ? approveMutation.variables?.requestId : null;
+
+  function qtyDraftFor(requestId: number, line: UnplannedApprovalLine): string {
+    return qtyDrafts[requestId]?.[line.request_line_id] ?? String(line.quantity);
+  }
+
+  function setQtyDraft(requestId: number, lineId: number, value: string) {
+    setQtyDrafts((prev) => ({
+      ...prev,
+      [requestId]: {
+        ...(prev[requestId] ?? {}),
+        [lineId]: value,
+      },
+    }));
+  }
+
+  function approveWithQuantities(item: UnplannedApprovalItem) {
+    const lines = item.lines.map((ln) => {
+      const raw = qtyDraftFor(item.request_id, ln).trim();
+      const parsed = Number(raw);
+      return { ln, raw, parsed };
+    });
+
+    const invalid = lines.find(({ raw, parsed }) => raw === '' || Number.isNaN(parsed) || parsed <= 0);
+    if (invalid) {
+      setToast({
+        msg: `Invalid quantity for ${invalid.ln.material_code}. Enter a number > 0.`,
+        severity: 'error',
+      });
+      return;
+    }
+
+    approveMutation.mutate({
+      requestId: item.request_id,
+      payload: {
+        lines: lines.map(({ ln, parsed }) => ({
+          request_line_id: ln.request_line_id,
+          quantity: parsed,
+        })),
+      },
+    });
+  }
 
   return (
     <Stack spacing={3}>
@@ -128,10 +172,21 @@ export function UnplannedApprovals() {
                     </Typography>
                     <Stack spacing={0.5}>
                       {item.lines.map((ln: UnplannedApprovalLine) => (
-                        <Typography key={ln.material_code} variant="body2">
-                          {ln.material_code} · {ln.quantity}{ln.uom ? ` ${ln.uom}` : ''}
-                          {ln.description ? ` · ${ln.description}` : ''}
-                        </Typography>
+                        <Stack key={ln.request_line_id} direction={{ xs: 'column', sm: 'row' }} spacing={1} alignItems={{ sm: 'center' }}>
+                          <Typography variant="body2" sx={{ minWidth: 280 }}>
+                            {ln.material_code}
+                            {ln.description ? ` · ${ln.description}` : ''}
+                          </Typography>
+                          <TextField
+                            size="small"
+                            type="number"
+                            label={`Qty (${ln.uom ?? 'pc'})`}
+                            value={qtyDraftFor(item.request_id, ln)}
+                            onChange={(e) => setQtyDraft(item.request_id, ln.request_line_id, e.target.value)}
+                            inputProps={{ min: 0.001, step: 'any' }}
+                            sx={{ width: 170 }}
+                          />
+                        </Stack>
                       ))}
                     </Stack>
                     <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
@@ -140,7 +195,7 @@ export function UnplannedApprovals() {
                         variant="contained"
                         startIcon={<CheckCircleIcon />}
                         disabled={isRowPending}
-                        onClick={() => approveMutation.mutate(item.request_id)}
+                        onClick={() => approveWithQuantities(item)}
                       >
                         Approve
                       </Button>

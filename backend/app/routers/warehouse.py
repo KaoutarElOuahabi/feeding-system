@@ -14,6 +14,7 @@ from app.schemas.warehouse import (
     HistoryItem,
     ManualBoxRequest,
     MaterialKpiRead,
+    UnplannedApproveRequest,
     ReturnRejectRequest,
     ScanEditRequest,
     ScanRecord,
@@ -199,6 +200,7 @@ def edit_scan(
 @router.post("/requests/{request_id}/approve")
 def approve_unplanned(
     request_id: int,
+    payload: UnplannedApproveRequest | None = None,
     current_user: User = Depends(require_role("procurement", "admin")),
     db: Session = Depends(get_db),
 ) -> dict:
@@ -206,7 +208,12 @@ def approve_unplanned(
     
     Procurement/admin only. Changes unplanned_status from PENDING to APPROVED.
     """
-    return warehouse_service.approve_unplanned_request(db, current_user, request_id)
+    return warehouse_service.approve_unplanned_request(
+        db,
+        current_user,
+        request_id,
+        payload,
+    )
 
 
 @router.post("/requests/{request_id}/reject")

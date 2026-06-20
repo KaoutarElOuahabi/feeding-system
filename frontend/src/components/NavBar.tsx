@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { MouseEvent } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
@@ -27,9 +27,10 @@ import {
 import MenuIcon from '@mui/icons-material/Menu';
 
 import { apiClient } from '../api/client';
-import type { Role, WarehouseQueueItem } from '../api/types';
+import type { ProductionRequest, Role, UnplannedApprovalItem, WarehouseQueueItem } from '../api/types';
 import { useAuth } from '../auth/AuthContext';
 import { roleLabel } from '../auth/roles';
+import { buildTeamLeaderUpdateKeys, loadSeenTeamLeaderUpdateKeys } from '../notifications/teamLeaderUpdates';
 
 // Keep the Unplanned badge in step with the live board (same cadence).
 const UNPLANNED_REFRESH_MS = 5_000;
@@ -42,10 +43,10 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'My Requests', path: '/app/production/requests' },
   ],
   logistics: [
-    { label: 'Planned', path: '/app/board' },
-    { label: 'Unplanned', path: '/app/unplanned' },
-    { label: 'Warehouse', path: '/app/warehouse' },
-    { label: 'History', path: '/app/history' },
+    { label: 'Queue', path: '/app/board' },
+    { label: 'Needs Approval', path: '/app/unplanned' },
+    { label: 'Feed', path: '/app/warehouse' },
+    { label: 'Feed History', path: '/app/history' },
   ],
   procurement: [
     { label: 'Unplanned Approvals', path: '/app/unplanned-approvals' },
@@ -78,6 +79,7 @@ export function NavBar() {
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const [anchorEl, setAnchorEl] = useState<HTMLElement | null>(null);
   const [navAnchorEl, setNavAnchorEl] = useState<HTMLElement | null>(null);
+  const prevAlertCountRef = useRef(0);
 
   // Live count of OPEN unplanned requests, so the warehouse sees "Unplanned (2)"
   // on the nav even while watching the Planned board. Polls in the background.
@@ -94,6 +96,104 @@ export function NavBar() {
     },
   });
   const unplannedCount = unplannedQuery.data ?? 0;
+
+  // Procurement/admin: count of unplanned requests waiting approval.
+  const pendingApprovalsQuery = useQuery({
+    queryKey: ['pending-approvals-count'],
+    enabled: user?.role === 'procurement' || user?.role === 'admin',
+    refetchInterval: UNPLANNED_REFRESH_MS,
+    refetchIntervalInBackground: true,
+    queryFn: async () => {
+      const { data } = await apiClient.get<UnplannedApprovalItem[]>('/warehouse/requests/pending');
+      return data.length;
+    },
+  });
+  const pendingApprovalsCount = pendingApprovalsQuery.data ?? 0;
+
+  // Team leader: interactions posted today on their requests:
+  // - procurement decisions on unplanned requests (approved/rejected)
+  // - warehouse progress on lines (IN_PROGRESS / DONE)
+  const tlUpdatesQuery = useQuery({
+    queryKey: ['team-leader-interactions-count'],
+    enabled: user?.role === 'team_leader',
+    refetchInterval: UNPLANNED_REFRESH_MS,
+    refetchIntervalInBackground: true,
+    queryFn: async () => {
+      const { data } = await apiClient.get<ProductionRequest[]>('/requests/mine');
+      return buildTeamLeaderUpdateKeys(data);
+    },
+  });
+  const teamLeaderUpdateKeys = tlUpdatesQuery.data ?? [];
+  const teamLeaderUpdatesCount = useMemo(() => {
+    if (user?.role !== 'team_leader' || !user.personnel_id) return 0;
+    const seen = loadSeenTeamLeaderUpdateKeys(user.personnel_id);
+    return teamLeaderUpdateKeys.filter((k) => !seen.has(k)).length;
+  }, [teamLeaderUpdateKeys, user?.role, user?.personnel_id]);
+
+  const alertCount =
+    user?.role === 'logistics'
+      ? unplannedCount
+      : user?.role === 'procurement' || user?.role === 'admin'
+        ? pendingApprovalsCount
+        : user?.role === 'team_leader'
+          ? teamLeaderUpdatesCount
+          : 0;
+
+  const alertLabel =
+    user?.role === 'logistics'
+      ? 'unplanned requests need attention'
+      : user?.role === 'procurement' || user?.role === 'admin'
+        ? 'unplanned requests waiting approval'
+        : user?.role === 'team_leader'
+            ? 'request interactions updated today'
+          : 'updates available';
+
+  useEffect(() => {
+    const baseTitle = 'Feeding System';
+    const hasAlert = alertCount > 0;
+    document.title = hasAlert ? `(${alertCount}) ${baseTitle}` : baseTitle;
+
+    return () => {
+      document.title = baseTitle;
+    };
+  }, [alertCount]);
+
+  useEffect(() => {
+    if (!user?.role) {
+      prevAlertCountRef.current = 0;
+      return;
+    }
+
+    const previous = prevAlertCountRef.current;
+    prevAlertCountRef.current = alertCount;
+    const increased = alertCount > previous;
+
+    if (!increased || !document.hidden || typeof window === 'undefined') {
+      return;
+    }
+    if (!('Notification' in window) || Notification.permission !== 'granted') {
+      return;
+    }
+
+    const notification = new Notification('Feeding System update', {
+      body: `${alertCount} ${alertLabel}.`,
+      icon: '/favicon.svg',
+      tag: 'feeding-system-alerts',
+    });
+    setTimeout(() => notification.close(), 7000);
+  }, [alertCount, alertLabel, user?.role]);
+
+  useEffect(() => {
+    if (!user?.role || typeof window === 'undefined') {
+      return;
+    }
+    if (!('Notification' in window) || Notification.permission !== 'default') {
+      return;
+    }
+
+    // Best effort permission request; browsers may ignore this without a user gesture.
+    void Notification.requestPermission();
+  }, [user?.role]);
 
   if (!user) {
     return null;
@@ -120,7 +220,7 @@ export function NavBar() {
               aria-label="menu"
               onClick={(e) => setNavAnchorEl(e.currentTarget)}
             >
-              <Badge color="error" badgeContent={unplannedCount} max={99} invisible={unplannedCount === 0}>
+              <Badge color="error" badgeContent={alertCount} max={99} invisible={alertCount === 0}>
                 <MenuIcon />
               </Badge>
             </IconButton>
@@ -140,10 +240,16 @@ export function NavBar() {
                     selected={item.path === current}
                     onClick={() => go(item.path)}
                   >
-                    <ListItemText primary={item.label} />
-                    {item.path === '/app/unplanned' && unplannedCount > 0 && (
-                      <Badge color="error" badgeContent={unplannedCount} max={99} />
-                    )}
+                    <ListItemText
+                      primary={
+                        (
+                          (item.path === '/app/unplanned' && user.role === 'logistics' && unplannedCount > 0) ||
+                          (item.path === '/app/unplanned-approvals' && (user.role === 'procurement' || user.role === 'admin') && pendingApprovalsCount > 0)
+                        )
+                          ? `${item.label} (${item.path === '/app/unplanned' ? unplannedCount : pendingApprovalsCount})`
+                          : item.label
+                      }
+                    />
                   </ListItemButton>
                 ))}
               </List>
@@ -179,18 +285,12 @@ export function NavBar() {
                   key={item.path}
                   value={item.path}
                   label={
-                    item.path === '/app/unplanned' ? (
-                      <Badge
-                        color="error"
-                        badgeContent={unplannedCount}
-                        max={99}
-                        sx={{ '& .MuiBadge-badge': { right: -6, top: 2 } }}
-                      >
-                        {item.label}
-                      </Badge>
-                    ) : (
-                      item.label
+                    (
+                      (item.path === '/app/unplanned' && user.role === 'logistics' && unplannedCount > 0) ||
+                      (item.path === '/app/unplanned-approvals' && (user.role === 'procurement' || user.role === 'admin') && pendingApprovalsCount > 0)
                     )
+                      ? `${item.label} (${item.path === '/app/unplanned' ? unplannedCount : pendingApprovalsCount})`
+                      : item.label
                   }
                 />
               ))}

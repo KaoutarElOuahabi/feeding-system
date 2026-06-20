@@ -13,6 +13,7 @@ import {
   FormControl,
   InputLabel,
   MenuItem,
+  OutlinedInput,
   Paper,
   Select,
   Snackbar,
@@ -35,6 +36,12 @@ import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
+import { useAuth } from '../auth/AuthContext';
+import {
+  buildRowUpdateKeys,
+  loadSeenTeamLeaderUpdateKeys,
+  saveSeenTeamLeaderUpdateKeys,
+} from '../notifications/teamLeaderUpdates';
 import type {
   ProductionLine,
   ProductionRequest,
@@ -45,11 +52,7 @@ import type {
 
 const REFRESH_INTERVAL_MS = 10_000;
 
-type StatusFilter = 'ALL' | RequestLineStatus;
-type LineFilter = 'ALL' | number;
-
-const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
-  { value: 'ALL', label: 'All status' },
+const STATUS_FILTERS: { value: RequestLineStatus; label: string }[] = [
   { value: 'SENT', label: 'Sent' },
   { value: 'IN_PROGRESS', label: 'In progress' },
   { value: 'DONE', label: 'Done' },
@@ -73,6 +76,7 @@ interface Row {
   rejectedReason: ProductionRequest['rejected_reason'];
   returnStrip: ReturnStrip | null;
   hasAnyReturn: boolean;
+  updateKeys: string[];
 }
 
 interface ReturnStrip {
@@ -110,18 +114,36 @@ function formatQty(qty: number, uom: string | null): string {
   return `${qty} ${uom ?? 'pc'}`;
 }
 
+function todayLocalISO(): string {
+  const d = new Date();
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
+function toLocalDateISO(iso: string): string {
+  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
+  const d = new Date(normalized);
+  if (Number.isNaN(d.getTime())) return '';
+  const local = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
+  return local.toISOString().slice(0, 10);
+}
+
 export function ProductionRequests() {
+  const { user } = useAuth();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const queryClient = useQueryClient();
-  const [lineFilter, setLineFilter] = useState<LineFilter>('ALL');
-  const [statusFilter, setStatusFilter] = useState<StatusFilter>('ALL');
+  const [lineFilter, setLineFilter] = useState<number[]>([]);
+  const [statusFilter, setStatusFilter] = useState<RequestLineStatus[]>([]);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState(() => todayLocalISO());
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
   const [returnDialog, setReturnDialog] = useState<{
     lineId: number;
     maxQty: number;
     uom: string | null;
   } | null>(null);
+  const [seenVersion, setSeenVersion] = useState(0);
   const [returnQty, setReturnQty] = useState('');
   const [returnCause, setReturnCause] = useState<string>(RETURN_CAUSES[0]);
   const [returnNote, setReturnNote] = useState('');
@@ -202,15 +224,42 @@ export function ProductionRequests() {
           rejectedReason: request.rejected_reason,
           returnStrip: returnBySourceLineId.get(line.id) ?? null,
           hasAnyReturn: returnBySourceLineId.has(line.id),
+          updateKeys: buildRowUpdateKeys(request, line),
         });
       }
     }
     return result.filter((row) => {
-      if (lineFilter !== 'ALL' && row.productionLineId !== lineFilter) return false;
-      if (statusFilter !== 'ALL' && row.line.status !== statusFilter) return false;
+      if (lineFilter.length > 0 && !lineFilter.includes(row.productionLineId)) return false;
+      if (statusFilter.length > 0 && !statusFilter.includes(row.line.status)) return false;
+      const reqDate = toLocalDateISO(row.requestedAt);
+      if (fromDate && reqDate < fromDate) return false;
+      if (toDate && reqDate > toDate) return false;
       return true;
     });
-  }, [requestsQuery.data, lineNameById, returnBySourceLineId, lineFilter, statusFilter]);
+  }, [requestsQuery.data, lineNameById, returnBySourceLineId, lineFilter, statusFilter, fromDate, toDate]);
+
+  const seenKeys = useMemo(() => {
+    if (!user?.personnel_id) return new Set<string>();
+    return loadSeenTeamLeaderUpdateKeys(user.personnel_id);
+  }, [user?.personnel_id, seenVersion]);
+
+  const unseenKeys = useMemo(() => {
+    const out = new Set<string>();
+    for (const row of rows) {
+      for (const key of row.updateKeys) {
+        if (!seenKeys.has(key)) out.add(key);
+      }
+    }
+    return out;
+  }, [rows, seenKeys]);
+
+  function markRowSeen(updateKeys: string[]) {
+    if (!user?.personnel_id || updateKeys.length === 0) return;
+    const fresh = updateKeys.filter((k) => unseenKeys.has(k));
+    if (fresh.length === 0) return;
+    saveSeenTeamLeaderUpdateKeys(user.personnel_id, fresh);
+    setSeenVersion((v) => v + 1);
+  }
 
   const cancelMutation = useMutation({
     mutationFn: async (lineId: number) => {
@@ -244,13 +293,17 @@ export function ProductionRequests() {
     },
   });
 
-  function handleStatusFilterChange(event: SelectChangeEvent<StatusFilter>) {
-    setStatusFilter(event.target.value as StatusFilter);
+  function handleStatusFilterChange(event: SelectChangeEvent<RequestLineStatus[]>) {
+    const value = event.target.value;
+    setStatusFilter(typeof value === 'string' ? (value.split(',') as RequestLineStatus[]) : value);
   }
 
-  function handleLineFilterChange(event: SelectChangeEvent<LineFilter>) {
+  function handleLineFilterChange(event: SelectChangeEvent<number[]>) {
     const value = event.target.value;
-    setLineFilter(value === 'ALL' ? 'ALL' : Number(value));
+    const parsed = typeof value === 'string'
+      ? value.split(',').map((v) => Number(v)).filter((v) => Number.isFinite(v))
+      : value;
+    setLineFilter(parsed as number[]);
   }
 
   const pendingLineId = cancelMutation.isPending ? cancelMutation.variables : null;
@@ -297,16 +350,27 @@ export function ProductionRequests() {
           <Typography color="text.secondary" sx={{ fontSize: 13 }}>
             Team Leader view · {new Date().toLocaleDateString()} · Track request and return progress
           </Typography>
+          {unseenKeys.size > 0 && (
+            <Chip sx={{ mt: 1 }} color="warning" size="small" label={`${unseenKeys.size} new update${unseenKeys.size > 1 ? 's' : ''}`} />
+          )}
         </Box>
         <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 160 }, width: { xs: '100%', sm: 'auto' } }}>
-          <InputLabel id="line-filter-label">Line</InputLabel>
-          <Select<LineFilter>
+          <InputLabel id="line-filter-label" shrink>
+            Line
+          </InputLabel>
+          <Select<number[]>
             labelId="line-filter-label"
-            label="Line"
+            multiple
+            input={<OutlinedInput notched label="Line" />}
             value={lineFilter}
             onChange={handleLineFilterChange}
+            renderValue={(selected) => {
+              if (selected.length === 0) return 'All lines';
+              return selected
+                .map((id) => lineOptions.find((l) => l.id === id)?.name ?? String(id))
+                .join(', ');
+            }}
           >
-            <MenuItem value="ALL">All lines</MenuItem>
             {lineOptions.map((line) => (
               <MenuItem key={line.id} value={line.id}>
                 {line.name}
@@ -315,12 +379,21 @@ export function ProductionRequests() {
           </Select>
         </FormControl>
         <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 160 }, width: { xs: '100%', sm: 'auto' } }}>
-          <InputLabel id="status-filter-label">Status</InputLabel>
-          <Select<StatusFilter>
+          <InputLabel id="status-filter-label" shrink>
+            Status
+          </InputLabel>
+          <Select<RequestLineStatus[]>
             labelId="status-filter-label"
-            label="Status"
+            multiple
+            input={<OutlinedInput notched label="Status" />}
             value={statusFilter}
             onChange={handleStatusFilterChange}
+            renderValue={(selected) => {
+              if (selected.length === 0) return 'All status';
+              return selected
+                .map((st) => STATUS_FILTERS.find((f) => f.value === st)?.label ?? st)
+                .join(', ');
+            }}
           >
             {STATUS_FILTERS.map((option) => (
               <MenuItem key={option.value} value={option.value}>
@@ -329,6 +402,24 @@ export function ProductionRequests() {
             ))}
           </Select>
         </FormControl>
+        <TextField
+          size="small"
+          label="From"
+          type="date"
+          value={fromDate}
+          onChange={(e) => setFromDate(e.target.value)}
+          InputLabelProps={{ shrink: true }}
+          sx={{ minWidth: { xs: '100%', sm: 150 } }}
+        />
+        <TextField
+          size="small"
+          label="To"
+          type="date"
+          value={toDate}
+          onChange={(e) => setToDate(e.target.value)}
+          InputLabelProps={{ shrink: true }}
+          sx={{ minWidth: { xs: '100%', sm: 150 } }}
+        />
       </Box>
 
       {requestsQuery.isError && (
@@ -345,17 +436,18 @@ export function ProductionRequests() {
         ) : rows.length === 0 ? (
           <Box sx={{ py: 6, textAlign: 'center' }}>
             <Typography color="text.secondary">
-              {lineFilter === 'ALL' && statusFilter === 'ALL'
+              {lineFilter.length === 0 && statusFilter.length === 0 && !fromDate && !toDate
                 ? 'You have no requests yet.'
                 : 'No request lines match this filter.'}
             </Typography>
           </Box>
         ) : isMobile ? (
           <Stack spacing={1.5} sx={{ p: 1.5 }}>
-            {rows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, hasAnyReturn }) => {
+            {rows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, hasAnyReturn, updateKeys }) => {
               const chip = STATUS_CHIP[line.status];
               const isRowPending = pendingLineId === line.id;
               const canReturn = line.qty_fed > 0 && !hasAnyReturn;
+              const isRowNew = updateKeys.some((k) => unseenKeys.has(k));
 
               let planBText = '';
               if (!isPlanned) {
@@ -367,7 +459,19 @@ export function ProductionRequests() {
               }
 
               return (
-                <Paper key={line.id} sx={{ p: 1.5 }}>
+                <Paper
+                  key={line.id}
+                  onClick={() => markRowSeen(updateKeys)}
+                  sx={
+                    isRowNew
+                      ? {
+                          p: 1.5,
+                          bgcolor: '#FFF8E1',
+                          '&:hover': { bgcolor: '#FFECB3' },
+                        }
+                      : { p: 1.5 }
+                  }
+                >
                   <Stack spacing={0.75}>
                     <Typography variant="body1" sx={{ fontWeight: 600 }}>
                       {line.material_code}
@@ -377,7 +481,10 @@ export function ProductionRequests() {
                       <Typography variant="body2">Qty {formatQty(line.quantity, line.uom)}</Typography>
                       <Typography variant="body2">Fed {formatQty(line.qty_fed, line.uom)}</Typography>
                     </Stack>
-                    <Chip size="small" label={chip.label} color={chip.color} sx={{ width: 'fit-content' }} />
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      <Chip size="small" label={chip.label} color={chip.color} sx={{ width: 'fit-content' }} />
+                      {isRowNew && <Chip size="small" color="warning" variant="outlined" label="New" />}
+                    </Stack>
                     {!isPlanned && (
                       <Typography variant="body2" color="text.secondary">
                         Plan B {planBText}
@@ -393,7 +500,10 @@ export function ProductionRequests() {
                           color="error"
                           startIcon={<CancelIcon />}
                           disabled={isRowPending}
-                          onClick={() => cancelMutation.mutate(line.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            cancelMutation.mutate(line.id);
+                          }}
                         >
                           Cancel
                         </Button>
@@ -404,7 +514,10 @@ export function ProductionRequests() {
                           color="warning"
                           variant="outlined"
                           disabled={returnMutation.isPending}
-                          onClick={() => openReturnDialog(line.id, line.qty_fed, line.uom)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            openReturnDialog(line.id, line.qty_fed, line.uom);
+                          }}
                           sx={{ minWidth: 44, px: 1 }}
                         >
                           <ArrowBackIcon fontSize="small" />
@@ -431,10 +544,11 @@ export function ProductionRequests() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn }) => {
+                {rows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn, updateKeys }) => {
                   const chip = STATUS_CHIP[line.status];
                   const isRowPending = pendingLineId === line.id;
                   const canReturn = line.qty_fed > 0 && !hasAnyReturn;
+                  const isRowNew = updateKeys.some((k) => unseenKeys.has(k));
 
                   let planBText = '';
                   if (!isPlanned) {
@@ -469,7 +583,19 @@ export function ProductionRequests() {
                   }
 
                   return (
-                    <TableRow key={line.id} hover>
+                    <TableRow
+                      key={line.id}
+                      hover
+                      onClick={() => markRowSeen(updateKeys)}
+                      sx={
+                        isRowNew
+                          ? {
+                              bgcolor: '#FFF8E1',
+                              '&:hover': { bgcolor: '#FFECB3' },
+                            }
+                          : undefined
+                      }
+                    >
                       <TableCell>{productionLineName}</TableCell>
                       <TableCell>
                         <Typography>{line.material_code}</Typography>
@@ -482,7 +608,10 @@ export function ProductionRequests() {
                       <TableCell align="right">{formatQty(line.quantity, line.uom)}</TableCell>
                       <TableCell align="right">{formatQty(line.qty_fed, line.uom)}</TableCell>
                       <TableCell>
-                        <Chip size="small" label={chip.label} color={chip.color} />
+                        <Stack direction="row" spacing={1} alignItems="center">
+                          <Chip size="small" label={chip.label} color={chip.color} />
+                          {isRowNew && <Chip size="small" color="warning" variant="outlined" label="New" />}
+                        </Stack>
                         {returnStripText && (
                           <Box
                             sx={{
@@ -510,7 +639,10 @@ export function ProductionRequests() {
                               color="error"
                               startIcon={<CancelIcon />}
                               disabled={isRowPending}
-                              onClick={() => cancelMutation.mutate(line.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                cancelMutation.mutate(line.id);
+                              }}
                             >
                               Cancel
                             </Button>
@@ -522,7 +654,10 @@ export function ProductionRequests() {
                               variant="outlined"
                               startIcon={<UndoIcon />}
                               disabled={returnMutation.isPending}
-                              onClick={() => openReturnDialog(line.id, line.qty_fed, line.uom)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                openReturnDialog(line.id, line.qty_fed, line.uom);
+                              }}
                             >
                               Return
                             </Button>
