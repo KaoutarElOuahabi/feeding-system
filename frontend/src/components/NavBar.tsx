@@ -47,17 +47,16 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'Warehouse', path: '/warehouse' },
     { label: 'History', path: '/history' },
   ],
-  procurement: [{ label: 'Unplanned Approvals', path: '/unplanned-approvals' }],
-  planner: [],
-  manager: [],
-  admin: [
+  procurement: [
     { label: 'Unplanned Approvals', path: '/unplanned-approvals' },
-    { label: 'Users', path: '/admin/users' },
     { label: 'Control List', path: '/control' },
     { label: 'Stock Control', path: '/stock-control' },
     { label: 'Import', path: '/import' },
     { label: 'Stock History', path: '/stock-history' },
   ],
+  planner: [],
+  manager: [],
+  admin: [{ label: 'Users', path: '/admin/users' }],
 };
 
 function initials(name: string): string {

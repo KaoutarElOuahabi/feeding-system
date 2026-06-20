@@ -81,7 +81,7 @@ export default function App() {
         <Route
           path="/control"
           element={
-            <ProtectedRoute allowedRoles={['admin']}>
+            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ControlList />
             </ProtectedRoute>
           }
@@ -89,7 +89,7 @@ export default function App() {
         <Route
           path="/stock-control"
           element={
-            <ProtectedRoute allowedRoles={['admin']}>
+            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <StockControl />
             </ProtectedRoute>
           }
@@ -97,7 +97,7 @@ export default function App() {
         <Route
           path="/import"
           element={
-            <ProtectedRoute allowedRoles={['admin']}>
+            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <ImportPage />
             </ProtectedRoute>
           }
@@ -105,7 +105,7 @@ export default function App() {
         <Route
           path="/stock-history"
           element={
-            <ProtectedRoute allowedRoles={['admin']}>
+            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
               <StockHistory />
             </ProtectedRoute>
           }

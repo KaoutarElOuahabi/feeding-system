@@ -1,4 +1,4 @@
-"""Admin stock editor endpoints."""
+"""Procurement/admin stock editor endpoints."""
 
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -19,7 +19,7 @@ from app.schemas.manage import (
     StockManageUpdate,
 )
 
-require_admin = require_role("admin")
+require_admin = require_role("procurement", "admin")
 
 router = APIRouter(prefix="/stock/manage", tags=["stock-manage"])
 

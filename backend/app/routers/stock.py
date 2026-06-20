@@ -1,4 +1,4 @@
-"""Stock-history endpoint (planner + procurement + admin).
+"""Stock-history endpoint (procurement + admin).
 
 Per material, per week: starting stock, fed, remaining (calculated), and whether
 consumption stayed under the weekly plan. The proof of consumption control.
@@ -15,7 +15,7 @@ from app.models.users import User
 from app.schemas.stock import StockHistory
 from app.services import stock_history as stock_service
 
-require_stock_history = require_role("planner", "procurement", "admin")
+require_stock_history = require_role("procurement", "admin")
 
 router = APIRouter(prefix="/stock", tags=["stock"])
 
