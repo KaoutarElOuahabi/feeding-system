@@ -710,7 +710,8 @@ export function ProductionNew() {
             {isUnplanned && partId !== '' && (
               <Alert severity="info" sx={{ mb: 2 }}>
                 This part number isn't in this week's plan. Pick the materials you need from its
-                BOM and send — it goes to the warehouse's <strong>Unplanned</strong> queue.
+                BOM and send — it goes first to <strong>Procurement</strong> for approval, then
+                appears in the warehouse <strong>Unplanned</strong> queue.
               </Alert>
             )}
 
@@ -794,13 +795,19 @@ export function ProductionNew() {
                   const showOverTodayWarning =
                     error === null &&
                     Number.isFinite(numericQty) &&
+                    !item.unlimited &&
                     numericQty > item.qtyPlannedToday &&
                     (item.unlimited || numericQty <= item.weeklyRemaining);
+                  const showUnplannedNote =
+                    error === null && Number.isFinite(numericQty) && item.unlimited;
                   const helper =
                     error ??
+                    (showUnplannedNote
+                      ? 'Unplanned PN: no weekly cap for this part number. Procurement approval may still be required.'
+                      :
                     (showOverTodayWarning
                       ? `Above today's plan (${formatQty(item.qtyPlannedToday, item.uom)}) but within weekly limit`
-                      : ' ');
+                      : ' '));
                   return (
                     <Paper key={item.material_code} variant="outlined" sx={{ p: 1.5 }}>
                       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>

@@ -63,10 +63,20 @@ class MaterialKpiRead(BaseModel):
 
 
 class UnplannedApprovalLine(BaseModel):
+    request_line_id: int
     material_code: str
     description: str | None
     uom: str | None
     quantity: float
+
+
+class UnplannedApprovalLineUpdate(BaseModel):
+    request_line_id: int
+    quantity: float = Field(..., gt=0)
+
+
+class UnplannedApproveRequest(BaseModel):
+    lines: list[UnplannedApprovalLineUpdate] = Field(default_factory=list)
 
 
 class UnplannedApprovalItem(BaseModel):

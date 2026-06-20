@@ -32,6 +32,7 @@ from app.schemas.warehouse import (
     FeedHistoryRow,
     HistoryItem,
     MaterialKpiRead,
+    UnplannedApproveRequest,
     ScanRecord,
     ScanResult,
     StockBox,
@@ -311,14 +312,17 @@ def get_material_kpi(
         )
     requested_today = float(db.scalar(requested_today_stmt) or 0)
 
+    # Actual fed quantity is the sum of non-voided scans performed this week.
+    # This excludes merely requested quantities that have not been physically fed.
     fed_this_week_stmt = (
-        select(func.coalesce(func.sum(RequestLine.qty_fed), 0))
+        select(func.coalesce(func.sum(Scan.qty_scanned), 0))
+        .join(RequestLine, RequestLine.id == Scan.request_line_id)
         .join(Request, Request.id == RequestLine.request_id)
         .where(
             RequestLine.material_code == material_code,
             Request.production_line_id == line_id,
-            Request.created_at >= week_start_dt,
-            RequestLine.status != RequestLineStatus.CANCELLED,
+            Scan.scanned_at >= week_start_dt,
+            Scan.voided.is_(False),
             Request.is_return.is_(False),
         )
     )
@@ -1198,6 +1202,7 @@ def list_pending_unplanned_requests(db: Session) -> list[UnplannedApprovalItem]:
             User.personnel_id.label("requested_by_personnel_id"),
             ProductionLine.name.label("production_line"),
             PartNumber.part_number.label("part_number"),
+            RequestLine.id.label("request_line_id"),
             RequestLine.material_code.label("material_code"),
             Material.description.label("material_desc"),
             Material.uom.label("uom"),
@@ -1233,6 +1238,7 @@ def list_pending_unplanned_requests(db: Session) -> list[UnplannedApprovalItem]:
             grouped[r.request_id] = item
         item.lines.append(
             UnplannedApprovalLine(
+                request_line_id=r.request_line_id,
                 material_code=r.material_code,
                 description=r.material_desc,
                 uom=r.uom,
@@ -1244,7 +1250,10 @@ def list_pending_unplanned_requests(db: Session) -> list[UnplannedApprovalItem]:
 
 
 def approve_unplanned_request(
-    db: Session, user: User, request_id: int
+    db: Session,
+    user: User,
+    request_id: int,
+    payload: UnplannedApproveRequest | None = None,
 ) -> dict:
     """Approve an unplanned request (Plan B) for warehouse visibility.
     
@@ -1259,6 +1268,27 @@ def approve_unplanned_request(
             status.HTTP_409_CONFLICT,
             "Cannot approve a request that is not an unplanned pending request",
         )
+
+    if payload and payload.lines:
+        line_map = {line.id: line for line in req.lines}
+        for override in payload.lines:
+            line = line_map.get(override.request_line_id)
+            if line is None:
+                raise HTTPException(
+                    status.HTTP_400_BAD_REQUEST,
+                    f"Request line {override.request_line_id} does not belong to this request",
+                )
+            if line.status not in (RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Cannot edit quantity for line {line.id} in status {line.status}",
+                )
+            if float(override.quantity) < float(line.qty_fed):
+                raise HTTPException(
+                    status.HTTP_409_CONFLICT,
+                    f"Quantity for line {line.id} cannot be below already fed qty ({float(line.qty_fed):g})",
+                )
+            line.quantity = override.quantity
 
     req.unplanned_status = "APPROVED"
     req.approved_at = datetime.now(UTC).replace(tzinfo=None)

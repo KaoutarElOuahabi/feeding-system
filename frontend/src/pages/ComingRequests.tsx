@@ -7,13 +7,13 @@ import {
   Box,
   Button,
   Chip,
-  Divider,
   Fade,
   FormControl,
   IconButton,
   InputAdornment,
   InputLabel,
   MenuItem,
+  OutlinedInput,
   Paper,
   Skeleton,
   Select,
@@ -192,6 +192,7 @@ function KpiDisplay({ item }: { item: WarehouseQueueItem }) {
 
   const kpi = kpiQuery.data;
   const stock = kpi?.stock_qty;
+  const fed = kpi?.fed_this_week;
   const still = kpi?.still_to_feed;
 
   const stockStatus = stock == null ? 'unknown' :
@@ -208,29 +209,27 @@ function KpiDisplay({ item }: { item: WarehouseQueueItem }) {
   const currentStatus = statusColors[stockStatus];
 
   return (
-    <Stack direction="row" spacing={3} alignItems="center" sx={{ flexWrap: 'wrap' }}>
-      <Box>
-        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, display: 'block' }}>
+    <Stack spacing={0.4} sx={{ minWidth: 210 }}>
+      <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
           Requested
         </Typography>
-        <Typography sx={{ fontWeight: 700, fontSize: '1.1rem' }}>
+        <Typography sx={{ fontWeight: 700 }}>
           {formatQty(item.qty_requested, item.uom)}
         </Typography>
       </Box>
-      
-      <Divider orientation="vertical" flexItem />
-      
-      <Box>
-        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, display: 'block' }}>
+
+      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 1 }}>
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
           Available
         </Typography>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.8 }}>
           <Badge
             variant="dot"
             color={stockStatus === 'ok' ? 'success' : stockStatus === 'low' ? 'warning' : 'error'}
             sx={{ '& .MuiBadge-dot': { width: 8, height: 8 } }}
           >
-            <Typography sx={{ fontWeight: 700, fontSize: '1.1rem' }}>
+            <Typography sx={{ fontWeight: 700 }}>
               {stock == null ? '—' : formatQty(stock, item.uom)}
             </Typography>
           </Badge>
@@ -249,19 +248,27 @@ function KpiDisplay({ item }: { item: WarehouseQueueItem }) {
           )}
         </Box>
       </Box>
-      
+
+      {fed != null && (
+        <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+            Fed So Far
+          </Typography>
+          <Typography sx={{ fontWeight: 700, color: '#0F766E' }}>
+            {formatQty(fed, item.uom)}
+          </Typography>
+        </Box>
+      )}
+
       {still != null && (
-        <>
-          <Divider orientation="vertical" flexItem />
-          <Box>
-            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, display: 'block' }}>
-              Still to Feed
-            </Typography>
-            <Typography sx={{ fontWeight: 700, fontSize: '1.1rem', color: still > 0 ? '#DC2626' : '#059669' }}>
-              {formatQty(still, item.uom)}
-            </Typography>
-          </Box>
-        </>
+        <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 1 }}>
+          <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 600 }}>
+            Still to Feed
+          </Typography>
+          <Typography sx={{ fontWeight: 700, color: still > 0 ? '#DC2626' : '#059669' }}>
+            {formatQty(still, item.uom)}
+          </Typography>
+        </Box>
       )}
     </Stack>
   );
@@ -345,7 +352,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   }
 
   function openScan(item: WarehouseQueueItem) {
-    navigate(`/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`);
+    navigate(`/app/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`);
   }
 
   const emptyText = allRows.length === 0
@@ -379,17 +386,16 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
               fontSize: { xs: '1.5rem', sm: '1.75rem', md: '2rem' },
             }}
           >
-            {planned ? '📋 Coming Requests' : '🔄 Unplanned Requests'}
+            {planned ? 'Planned Queue' : 'Unplanned Queue'}
           </Typography>
           <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
-            {new Date().toLocaleDateString('en-US', { 
-              weekday: 'short', 
-              year: 'numeric', 
-              month: 'short', 
+            {new Date().toLocaleDateString('en-US', {
+              year: 'numeric',
+              month: 'short',
               day: 'numeric',
               hour: '2-digit',
               minute: '2-digit',
-            })} · {planned ? 'Planned Queue' : 'Unplanned Queue'}
+            })} · {planned ? 'Open planned requests' : 'Open unplanned requests'}
           </Typography>
         </Box>
         
@@ -474,10 +480,12 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
             />
             
             <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 200 } }}>
-              <InputLabel id="board-line-label">Production Line</InputLabel>
+              <InputLabel id="board-line-label" shrink>
+                Production Line
+              </InputLabel>
               <Select<number>
                 labelId="board-line-label"
-                label="Production Line"
+                input={<OutlinedInput notched label="Production Line" />}
                 value={lineId === '' ? ('' as unknown as number) : lineId}
                 onChange={handleLineChange}
                 displayEmpty
@@ -711,11 +719,12 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                   {planned && <TableCell sx={{ width: '12%' }}>Timer</TableCell>}
                   <TableCell sx={{ width: '15%' }}>Material</TableCell>
                   <TableCell sx={{ width: '10%' }}>Line</TableCell>
-                  <TableCell sx={{ width: '8%' }}>Part #</TableCell>
-                  <TableCell sx={{ width: '25%' }}>Inventory</TableCell>
+                  <TableCell sx={{ width: '8%' }}>Part No.</TableCell>
+                  <TableCell sx={{ width: '23%' }}>Stock Snapshot</TableCell>
                   <TableCell sx={{ width: '10%' }}>Status</TableCell>
-                  <TableCell sx={{ width: '8%' }}>Time</TableCell>
-                  <TableCell sx={{ width: '12%', textAlign: 'right' }}>Actions</TableCell>
+                  <TableCell sx={{ width: '12%' }}>Requested By</TableCell>
+                  <TableCell sx={{ width: '8%' }}>Requested At</TableCell>
+                  <TableCell sx={{ width: '10%', textAlign: 'right' }}>Quick Action</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -781,6 +790,14 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                       </TableCell>
                       <TableCell>
                         <StatusChip status={item.status} />
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={600} noWrap>
+                          {item.requested_by_name}
+                        </Typography>
+                        <Typography variant="caption" color="text.secondary" noWrap>
+                          ID {item.requested_by_personnel_id}
+                        </Typography>
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2" color="text.secondary">

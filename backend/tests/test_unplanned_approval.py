@@ -88,6 +88,24 @@ def test_unplanned_request_after_approval_is_feedable(client, seed_users, catalo
     assert scan.status_code == 200
 
 
+def test_unplanned_approval_can_override_line_quantities(client, seed_users, catalog):
+    body = _create_unplanned(client, catalog, "M1", qty=5)
+    request_id = body["id"]
+    line_id = body["lines"][0]["id"]
+
+    approve_response = client.post(
+        f"/warehouse/requests/{request_id}/approve",
+        json={"lines": [{"request_line_id": line_id, "quantity": 2.5}]},
+        headers=_auth(client, "1000"),
+    )
+    assert approve_response.status_code == 200, approve_response.text
+
+    mine = client.get("/requests/mine", headers=_auth(client, "5260"))
+    assert mine.status_code == 200, mine.text
+    req = next(r for r in mine.json() if r["id"] == request_id)
+    assert float(req["lines"][0]["quantity"]) == 2.5
+
+
 def test_unplanned_line_supports_manual_box_and_done_after_approval(client, seed_users, catalog):
     """After approval, manual box and mark done work on unplanned lines."""
     body = _create_unplanned(client, catalog, "M1", qty=5)

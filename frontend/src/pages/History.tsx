@@ -3,9 +3,11 @@ import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Box,
+  Button,
   Chip,
   CircularProgress,
   FormControl,
+  IconButton,
   InputAdornment,
   InputLabel,
   MenuItem,
@@ -20,10 +22,13 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
+import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
+import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
@@ -79,6 +84,16 @@ function formatDuration(seconds: number | null): string {
 
 function formatQty(qty: number, uom: string | null): string {
   return `${qty} ${uom ?? 'pc'}`;
+}
+
+function shiftLocalISODate(iso: string, days: number): string {
+  const [y, m, d] = iso.split('-').map(Number);
+  const date = new Date(y, m - 1, d);
+  date.setDate(date.getDate() + days);
+  const yy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yy}-${mm}-${dd}`;
 }
 
 export function History() {
@@ -138,14 +153,44 @@ export function History() {
       {/* Filters */}
       <Paper sx={{ p: 3 }}>
         <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }}>
-          <TextField
-            label="Date"
-            type="date"
-            value={day}
-            onChange={(e) => setDay(e.target.value)}
-            InputLabelProps={{ shrink: true }}
-            sx={{ minWidth: 180 }}
-          />
+          <Stack direction="row" spacing={0.5} alignItems="center">
+            <Tooltip title="Previous day">
+              <IconButton
+                size="small"
+                onClick={() => setDay((current) => shiftLocalISODate(current, -1))}
+              >
+                <ChevronLeftIcon fontSize="small" />
+              </IconButton>
+            </Tooltip>
+            <TextField
+              label="Date"
+              type="date"
+              value={day}
+              onChange={(e) => setDay(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+              sx={{ minWidth: 180 }}
+            />
+            <Tooltip title="Next day">
+              <span>
+                <IconButton
+                  size="small"
+                  onClick={() => setDay((current) => shiftLocalISODate(current, 1))}
+                  disabled={day >= todayLocalISO()}
+                >
+                  <ChevronRightIcon fontSize="small" />
+                </IconButton>
+              </span>
+            </Tooltip>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={() => setDay(todayLocalISO())}
+              disabled={day === todayLocalISO()}
+              sx={{ whiteSpace: 'nowrap' }}
+            >
+              Today
+            </Button>
+          </Stack>
           <FormControl sx={{ minWidth: 200 }}>
             <InputLabel id="hist-line-label" shrink>
               Line
@@ -225,7 +270,15 @@ export function History() {
           <TableContainer>
             <Table size="small">
               <TableHead>
-                <TableRow>
+                <TableRow
+                  sx={{
+                    bgcolor: '#E8F5E9',
+                    '& th': {
+                      fontWeight: 700,
+                      color: '#2E4A3F',
+                    },
+                  }}
+                >
                   <TableCell>Material</TableCell>
                   <TableCell>Line / PN</TableCell>
                   <TableCell align="right">Req</TableCell>

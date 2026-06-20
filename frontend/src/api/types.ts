@@ -571,10 +571,20 @@ export interface HistoryItem {
 
 // Unplanned (Plan B) request item for procurement approval queue.
 export interface UnplannedApprovalLine {
+  request_line_id: number;
   material_code: string;
   description: string | null;
   uom: string | null;
   quantity: number;
+}
+
+export interface UnplannedApprovalLineUpdate {
+  request_line_id: number;
+  quantity: number;
+}
+
+export interface UnplannedApproveRequest {
+  lines: UnplannedApprovalLineUpdate[];
 }
 
 export interface UnplannedApprovalItem {
