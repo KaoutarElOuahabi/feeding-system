@@ -71,6 +71,45 @@ def test_admin_changes_role(client, seed_users):
     assert r.json()["role"] == "procurement"
 
 
+def test_admin_updates_name_and_personnel_id(client, seed_users):
+    uid = _user_id(client, "5260")
+    r = client.patch(
+        f"/admin/users/{uid}",
+        json={"full_name": "Team Leader Updated", "personnel_id": "5260A"},
+        headers=_auth(client, "1000"),
+    )
+    assert r.status_code == 200
+    assert r.json()["full_name"] == "Team Leader Updated"
+    assert r.json()["personnel_id"] == "5260A"
+    assert login(client, "5260A", TEST_PASSWORD).status_code == 200
+
+
+def test_admin_deletes_user_with_confirmation_password(client, seed_users):
+    created = client.post(
+        "/admin/users",
+        json={
+            "personnel_id": "7777",
+            "full_name": "Delete Me",
+            "password": "Delete123!",
+            "role": "team_leader",
+        },
+        headers=_auth(client, "1000"),
+    )
+    assert created.status_code == 201
+    uid = created.json()["id"]
+
+    deleted = client.post(
+        f"/admin/users/{uid}/delete",
+        json={"admin_password": TEST_PASSWORD, "confirm_personnel_id": "7777"},
+        headers=_auth(client, "1000"),
+    )
+    assert deleted.status_code == 204
+
+    users = client.get("/admin/users", headers=_auth(client, "1000")).json()
+    assert all(u["personnel_id"] != "7777" for u in users)
+    assert login(client, "7777", "Delete123!").status_code == 401
+
+
 def test_admin_deactivates_user_blocks_login_and_existing_token(client, seed_users):
     # Get a working token first, then deactivate.
     token = access_token(client, "9001")  # logistics

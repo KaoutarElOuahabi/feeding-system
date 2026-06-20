@@ -88,9 +88,15 @@ export function AdminUsers() {
   // Assign-lines dialog state.
   const [linesTarget, setLinesTarget] = useState<AdminUser | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<number[]>([]);
+  const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPersonnel, setEditPersonnel] = useState('');
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
   const [resetPassword, setResetPassword] = useState('');
   const [resetConfirm, setResetConfirm] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState('');
 
   const usersQuery = useQuery({
     queryKey: ['admin-users'],
@@ -179,6 +185,24 @@ export function AdminUsers() {
       setToast({ msg: apiErrorMessage(error, 'Failed to reset password.'), severity: 'error' }),
   });
 
+  const deleteUserMutation = useMutation({
+    mutationFn: async (vars: { id: number; admin_password: string; confirm_personnel_id: string }) => {
+      await apiClient.post(`/admin/users/${vars.id}/delete`, {
+        admin_password: vars.admin_password,
+        confirm_personnel_id: vars.confirm_personnel_id,
+      });
+    },
+    onSuccess: () => {
+      setToast({ msg: 'User deleted.', severity: 'success' });
+      setDeleteTarget(null);
+      setDeletePassword('');
+      setDeleteConfirmId('');
+      invalidate();
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to delete user.'), severity: 'error' }),
+  });
+
   const allUsers = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
   const pending = useMemo(() => allUsers.filter((u) => u.status === 'pending'), [allUsers]);
   const others = useMemo(() => allUsers.filter((u) => u.status !== 'pending'), [allUsers]);
@@ -186,6 +210,12 @@ export function AdminUsers() {
   function openLines(user: AdminUser) {
     setLinesTarget(user);
     setSelectedLineIds(user.lines.map((l) => l.id));
+  }
+
+  function openEdit(user: AdminUser) {
+    setEditTarget(user);
+    setEditName(user.full_name);
+    setEditPersonnel(user.personnel_id);
   }
 
   function handleLinesChange(event: SelectChangeEvent<number[]>) {
@@ -422,6 +452,13 @@ export function AdminUsers() {
                                 Edit lines
                               </Button>
                             )}
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={() => openEdit(u)}
+                            >
+                              Edit profile
+                            </Button>
                             {!isSelf && (
                               <Button
                                 size="small"
@@ -430,6 +467,16 @@ export function AdminUsers() {
                                 onClick={() => setResetTarget(u)}
                               >
                                 Reset password
+                              </Button>
+                            )}
+                            {!isSelf && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                onClick={() => setDeleteTarget(u)}
+                              >
+                                Delete
                               </Button>
                             )}
                           </Stack>
@@ -508,6 +555,75 @@ export function AdminUsers() {
 
       <Drawer
         anchor={isMobile ? 'bottom' : 'right'}
+        open={editTarget !== null}
+        onClose={() => {
+          setEditTarget(null);
+          setEditName('');
+          setEditPersonnel('');
+        }}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Edit profile — {editTarget?.full_name}
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
+          <TextField
+            label="Full name"
+            fullWidth
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+          />
+          <TextField
+            label="Personnel ID"
+            fullWidth
+            value={editPersonnel}
+            onChange={(e) => setEditPersonnel(e.target.value)}
+          />
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button
+            onClick={() => {
+              setEditTarget(null);
+              setEditName('');
+              setEditPersonnel('');
+            }}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={
+              updateMutation.isPending ||
+              editTarget === null ||
+              editName.trim() === '' ||
+              editPersonnel.trim() === ''
+            }
+            onClick={() =>
+              editTarget &&
+              updateMutation.mutate({
+                id: editTarget.id,
+                patch: {
+                  full_name: editName,
+                  personnel_id: editPersonnel,
+                },
+              })
+            }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Save
+          </Button>
+        </Stack>
+      </Drawer>
+
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
         open={resetTarget !== null}
         onClose={() => {
           setResetTarget(null);
@@ -574,6 +690,83 @@ export function AdminUsers() {
             sx={{ width: { xs: '50%', sm: 'auto' } }}
           >
             Reset
+          </Button>
+        </Stack>
+      </Drawer>
+
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={deleteTarget !== null}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeletePassword('');
+          setDeleteConfirmId('');
+        }}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Delete user — {deleteTarget?.full_name}
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
+          <Typography variant="body2" color="text.secondary">
+            This action is permanent. Type the user's Personnel ID and your admin password to confirm.
+          </Typography>
+          <TextField
+            label="Confirm Personnel ID"
+            fullWidth
+            value={deleteConfirmId}
+            onChange={(e) => setDeleteConfirmId(e.target.value)}
+            error={
+              deleteTarget !== null &&
+              deleteConfirmId !== '' &&
+              deleteConfirmId.trim().toLowerCase() !== deleteTarget.personnel_id.toLowerCase()
+            }
+          />
+          <TextField
+            label="Your admin password"
+            type="password"
+            fullWidth
+            value={deletePassword}
+            onChange={(e) => setDeletePassword(e.target.value)}
+          />
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button
+            onClick={() => {
+              setDeleteTarget(null);
+              setDeletePassword('');
+              setDeleteConfirmId('');
+            }}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            disabled={
+              deleteUserMutation.isPending ||
+              deleteTarget === null ||
+              deletePassword.trim() === '' ||
+              deleteConfirmId.trim().toLowerCase() !== deleteTarget?.personnel_id.toLowerCase()
+            }
+            onClick={() =>
+              deleteTarget &&
+              deleteUserMutation.mutate({
+                id: deleteTarget.id,
+                admin_password: deletePassword,
+                confirm_personnel_id: deleteConfirmId,
+              })
+            }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Delete
           </Button>
         </Stack>
       </Drawer>

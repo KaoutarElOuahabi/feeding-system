@@ -44,6 +44,7 @@ export interface AdminUserCreate {
 }
 
 export interface AdminUserUpdate {
+  personnel_id?: string;
   full_name?: string;
   role?: Role;
   status?: UserStatus;

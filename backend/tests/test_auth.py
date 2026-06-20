@@ -16,6 +16,14 @@ def test_login_success(client, seed_users):
     assert body["token_type"] == "bearer"
 
 
+def test_login_success_with_full_name(client, seed_users):
+    r = login(client, "Team Leader", TEST_PASSWORD)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["access_token"]
+    assert body["refresh_token"]
+
+
 def test_login_wrong_password(client, seed_users):
     r = login(client, "5260", "wrong-password")
     assert r.status_code == 401

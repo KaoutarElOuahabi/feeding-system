@@ -32,6 +32,7 @@ class AdminUserCreate(BaseModel):
 class AdminUserUpdate(BaseModel):
     """Partial update of a user: rename, change role, approve/reject, (de)activate."""
 
+    personnel_id: str | None = Field(default=None, min_length=1, max_length=20)
     full_name: str | None = Field(default=None, min_length=1, max_length=120)
     role: str | None = None
     status: UserStatus | None = None
@@ -66,6 +67,11 @@ class AdminUserRead(BaseModel):
 
 class AdminPasswordReset(BaseModel):
     new_password: str = Field(..., min_length=8, max_length=128)
+
+
+class AdminUserDeleteConfirm(BaseModel):
+    admin_password: str = Field(..., min_length=1, max_length=128)
+    confirm_personnel_id: str = Field(..., min_length=1, max_length=20)
 
 
 class UserLinesUpdate(BaseModel):
