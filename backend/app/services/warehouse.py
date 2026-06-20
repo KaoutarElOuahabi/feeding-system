@@ -11,12 +11,13 @@ DONE (never automatically). The scan's concurrency guard is a single conditional
 
 from collections import defaultdict
 from datetime import UTC, date, datetime, time, timedelta
+from decimal import Decimal
 
 from fastapi import HTTPException, status
 from sqlalchemy import and_, case, func, select, update
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
-from app.core.dates import plan_week_range
+from app.core.dates import plan_week_range, week_start
 from app.models.feed_history import FeedHistory
 from app.models.master_data import DailyPlan, Material, PartNumber, ProductionLine
 from app.models.requests import (
@@ -30,9 +31,12 @@ from app.models.users import User
 from app.schemas.warehouse import (
     FeedHistoryRow,
     HistoryItem,
+    MaterialKpiRead,
     ScanRecord,
     ScanResult,
     StockBox,
+    UnplannedApprovalItem,
+    UnplannedApprovalLine,
     UndoResult,
     WarehouseQueueItem,
 )
@@ -105,10 +109,14 @@ def get_queue(
     True = the planned board/queue, False = the Unplanned view, None = both.
     """
     statuses = _statuses_for_filter(status)
+    actioned_by_user = aliased(User)
     stock_summary = (
         select(
             Stock.material_code.label("material_code"),
             func.sum(Stock.quantity).label("qty_in_stock"),
+            func.sum(
+                case((Stock.storage_bin.like("325%"), Stock.quantity), else_=0)
+            ).label("qty_in_wip"),
         )
         .group_by(Stock.material_code)
         .subquery()
@@ -146,12 +154,15 @@ def get_queue(
             Request.id.label("request_id"),
             ProductionLine.id.label("production_line_id"),
             ProductionLine.name.label("production_line"),
+            Request.part_number_id.label("part_number_id"),
             PartNumber.part_number.label("part_number"),
             RequestLine.material_code.label("material_code"),
             Material.description.label("material_desc"),
+            Material.uom.label("uom"),
             RequestLine.quantity.label("qty_requested"),
             RequestLine.qty_fed.label("qty_fed"),
             stock_summary.c.qty_in_stock.label("qty_in_stock"),
+            stock_summary.c.qty_in_wip.label("qty_in_wip"),
             planned_today.c.qty.label("qty_planned_today"),
             weekly_total.c.qty.label("qty_weekly_total"),
             Request.created_at.label("requested_at"),
@@ -162,12 +173,18 @@ def get_queue(
             Request.unplanned_status.label("unplanned_status"),
             Request.approved_at.label("approved_at"),
             Request.rejected_reason.label("rejected_reason"),
+            Request.is_return.label("is_return"),
+            Request.source_request_line_id.label("source_request_line_id"),
+            Request.note.label("note"),
+            actioned_by_user.full_name.label("actioned_by_name"),
+            RequestLine.prepared_at.label("actioned_at"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .join(ProductionLine, ProductionLine.id == Request.production_line_id)
         .join(User, User.id == Request.requested_by)
         .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
         .join(Material, Material.material_code == RequestLine.material_code)
+        .outerjoin(actioned_by_user, actioned_by_user.id == RequestLine.prepared_by)
         .outerjoin(stock_summary, stock_summary.c.material_code == RequestLine.material_code)
         .outerjoin(
             planned_today,
@@ -184,6 +201,15 @@ def get_queue(
             ),
         )
         .where(RequestLine.status.in_(statuses))
+        .where(
+            # Unplanned requests (is_planned=False) are excluded unless
+            # they've been APPROVED by procurement. Planned requests are always included.
+            ~(
+                (Request.is_planned.is_(False))
+                & (Request.unplanned_status != "APPROVED")
+            )
+        )
+        .where(Request.is_return.is_(False))
         .order_by(Request.created_at, RequestLine.id)
     )
     if line_id is not None:
@@ -198,12 +224,15 @@ def get_queue(
             request_id=row.request_id,
             production_line_id=row.production_line_id,
             production_line=row.production_line,
+            part_number_id=row.part_number_id,
             part_number=row.part_number,
             material_code=row.material_code,
             material_desc=row.material_desc,
+            uom=row.uom,
             qty_requested=float(row.qty_requested),
             qty_fed=float(row.qty_fed),
             qty_in_stock=float(row.qty_in_stock) if row.qty_in_stock is not None else 0.0,
+            qty_in_wip=float(row.qty_in_wip) if row.qty_in_wip is not None else 0.0,
             qty_planned_today=(
                 float(row.qty_planned_today) if row.qty_planned_today is not None else None
             ),
@@ -218,6 +247,182 @@ def get_queue(
             unplanned_status=row.unplanned_status,
             approved_at=row.approved_at,
             rejected_reason=row.rejected_reason,
+            is_return=row.is_return,
+            source_request_line_id=row.source_request_line_id,
+            note=row.note,
+            actioned_by_name=row.actioned_by_name,
+            actioned_at=row.actioned_at,
+        )
+        for row in rows
+    ]
+
+
+def get_material_kpi(db: Session, material_code: str, line_id: int) -> MaterialKpiRead:
+    """Live warehouse KPIs for one material + line."""
+    today = datetime.now(UTC).date()
+    day_start = datetime.combine(today, time.min)
+    day_end = day_start + timedelta(days=1)
+    week_start_date = week_start(today)
+    week_start_dt = datetime.combine(week_start_date, time.min)
+    plan_start, plan_end = plan_week_range(today)
+
+    stock_qty = float(
+        db.scalar(
+            select(func.coalesce(func.sum(Stock.quantity), 0)).where(
+                Stock.material_code == material_code
+            )
+        )
+        or 0
+    )
+
+    week_planned = float(
+        db.scalar(
+            select(func.coalesce(func.sum(DailyPlan.qty_needed_today), 0)).where(
+                DailyPlan.material_code == material_code,
+                DailyPlan.production_line_id == line_id,
+                DailyPlan.plan_date >= plan_start,
+                DailyPlan.plan_date < plan_end,
+            )
+        )
+        or 0
+    )
+
+    requested_today = float(
+        db.scalar(
+            select(func.coalesce(func.sum(RequestLine.quantity), 0))
+            .join(Request, Request.id == RequestLine.request_id)
+            .where(
+                RequestLine.material_code == material_code,
+                Request.production_line_id == line_id,
+                Request.created_at >= day_start,
+                Request.created_at < day_end,
+                RequestLine.status != RequestLineStatus.CANCELLED,
+            )
+        )
+        or 0
+    )
+
+    fed_this_week = float(
+        db.scalar(
+            select(func.coalesce(func.sum(RequestLine.qty_fed), 0))
+            .join(Request, Request.id == RequestLine.request_id)
+            .where(
+                RequestLine.material_code == material_code,
+                Request.production_line_id == line_id,
+                Request.created_at >= week_start_dt,
+                RequestLine.status != RequestLineStatus.CANCELLED,
+                Request.is_return.is_(False),
+            )
+        )
+        or 0
+    )
+
+    still_to_feed = max(week_planned - fed_this_week, 0.0)
+    return MaterialKpiRead(
+        stock_qty=stock_qty,
+        week_planned=week_planned,
+        requested_today=requested_today,
+        fed_this_week=fed_this_week,
+        still_to_feed=still_to_feed,
+    )
+
+
+def get_return_lines(db: Session, status_filter: str = "PENDING") -> list[WarehouseQueueItem]:
+    """Return request lines for the returns board (pending + history)."""
+    actioned_by_user = aliased(User)
+    stock_summary = (
+        select(
+            Stock.material_code.label("material_code"),
+            func.sum(Stock.quantity).label("qty_in_stock"),
+            func.sum(
+                case((Stock.storage_bin.like("325%"), Stock.quantity), else_=0)
+            ).label("qty_in_wip"),
+        )
+        .group_by(Stock.material_code)
+        .subquery()
+    )
+
+    stmt = (
+        select(
+            RequestLine.id.label("request_line_id"),
+            Request.id.label("request_id"),
+            ProductionLine.id.label("production_line_id"),
+            ProductionLine.name.label("production_line"),
+            PartNumber.part_number.label("part_number"),
+            RequestLine.material_code.label("material_code"),
+            Material.description.label("material_desc"),
+            Material.uom.label("uom"),
+            RequestLine.quantity.label("qty_requested"),
+            RequestLine.qty_fed.label("qty_fed"),
+            stock_summary.c.qty_in_stock.label("qty_in_stock"),
+            stock_summary.c.qty_in_wip.label("qty_in_wip"),
+            Request.created_at.label("requested_at"),
+            User.full_name.label("requested_by_name"),
+            User.personnel_id.label("requested_by_personnel_id"),
+            RequestLine.status.label("status"),
+            Request.is_planned.label("is_planned"),
+            Request.unplanned_status.label("unplanned_status"),
+            Request.approved_at.label("approved_at"),
+            Request.rejected_reason.label("rejected_reason"),
+            Request.is_return.label("is_return"),
+            Request.source_request_line_id.label("source_request_line_id"),
+            Request.note.label("note"),
+            actioned_by_user.full_name.label("actioned_by_name"),
+            RequestLine.prepared_at.label("actioned_at"),
+        )
+        .join(Request, Request.id == RequestLine.request_id)
+        .join(ProductionLine, ProductionLine.id == Request.production_line_id)
+        .join(User, User.id == Request.requested_by)
+        .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
+        .join(Material, Material.material_code == RequestLine.material_code)
+        .outerjoin(actioned_by_user, actioned_by_user.id == RequestLine.prepared_by)
+        .outerjoin(stock_summary, stock_summary.c.material_code == RequestLine.material_code)
+        .where(Request.is_return.is_(True))
+        .order_by(Request.created_at.desc(), RequestLine.id.desc())
+    )
+
+    if status_filter == "PENDING":
+        stmt = stmt.where(RequestLine.status == RequestLineStatus.SENT)
+    elif status_filter == "HISTORY":
+        stmt = stmt.where(
+            RequestLine.status.in_([RequestLineStatus.DONE, RequestLineStatus.CANCELLED])
+        )
+    elif status_filter != "ALL":
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_ENTITY,
+            "status must be one of: PENDING, HISTORY, ALL",
+        )
+
+    rows = db.execute(stmt).all()
+    return [
+        WarehouseQueueItem(
+            request_line_id=row.request_line_id,
+            request_id=row.request_id,
+            production_line_id=row.production_line_id,
+            production_line=row.production_line,
+            part_number=row.part_number,
+            material_code=row.material_code,
+            material_desc=row.material_desc,
+            uom=row.uom,
+            qty_requested=float(row.qty_requested),
+            qty_fed=float(row.qty_fed),
+            qty_in_stock=float(row.qty_in_stock) if row.qty_in_stock is not None else 0.0,
+            qty_in_wip=float(row.qty_in_wip) if row.qty_in_wip is not None else 0.0,
+            qty_planned_today=None,
+            qty_weekly_total=None,
+            requested_at=row.requested_at,
+            requested_by_name=row.requested_by_name,
+            requested_by_personnel_id=row.requested_by_personnel_id,
+            status=row.status,
+            is_planned=row.is_planned,
+            unplanned_status=row.unplanned_status,
+            approved_at=row.approved_at,
+            rejected_reason=row.rejected_reason,
+            is_return=row.is_return,
+            source_request_line_id=row.source_request_line_id,
+            note=row.note,
+            actioned_by_name=row.actioned_by_name,
+            actioned_at=row.actioned_at,
         )
         for row in rows
     ]
@@ -229,6 +434,7 @@ def scan_hu(
     hu: str,
     qty: float | None = None,
     line_id: int | None = None,
+    part_number_id: int | None = None,
 ) -> ScanResult:
     """Feed one HU box into the open request line for its material.
 
@@ -243,12 +449,18 @@ def scan_hu(
     # Release the auth read lock so the write below can take the lock directly.
     db.commit()
 
-    # The physical box: an HU stock row for this barcode. If it exists but has no
-    # remaining quantity, it was already emptied by an earlier scan.
-    box = db.scalar(select(Stock).where(Stock.hu == hu).limit(1))
+    # The physical box: pick a positive-qty HU row first. If none exists but the
+    # HU is present, it is empty; if no HU rows exist at all, it's unknown.
+    box = db.scalar(
+        select(Stock)
+        .where(Stock.hu == hu, Stock.quantity > 0)
+        .order_by(Stock.id.desc())
+        .limit(1)
+    )
     if box is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown HU '{hu}'")
-    if box.quantity <= 0:
+        hu_exists = db.scalar(select(Stock.id).where(Stock.hu == hu).limit(1))
+        if hu_exists is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, f"Unknown HU '{hu}'")
         raise HTTPException(status.HTTP_404_NOT_FOUND, f"HU '{hu}' is empty")
     stock_id = box.id
     material_code = box.material_code
@@ -276,6 +488,8 @@ def scan_hu(
     )
     if line_id is not None:
         target_stmt = target_stmt.where(Request.production_line_id == line_id)
+    if part_number_id is not None:
+        target_stmt = target_stmt.where(Request.part_number_id == part_number_id)
     target_id = db.scalar(target_stmt)
     if target_id is None:
         raise HTTPException(
@@ -301,6 +515,14 @@ def scan_hu(
     if over_fed_capped:
         scan_qty = remaining_needed
     qty_left_in_box = attempted_qty - scan_qty
+    capped_from = attempted_qty if over_fed_capped else None
+    capped_to = scan_qty if over_fed_capped else None
+    cap_message = None
+    if over_fed_capped:
+        cap_message = (
+            f"Box has {attempted_qty:g} units — fed only {scan_qty:g} "
+            f"(remaining needed). {qty_left_in_box:g} units remain in the box."
+        )
 
     db.commit()  # release the read lock before the conditional write
 
@@ -362,6 +584,10 @@ def scan_hu(
         status=line.status,
         over_fed_capped=over_fed_capped,
         qty_left_in_box=qty_left_in_box,
+        capped=over_fed_capped,
+        capped_from=capped_from,
+        capped_to=capped_to,
+        cap_message=cap_message,
     )
 
 
@@ -538,6 +764,12 @@ def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
     if line.status not in _OPEN_STATUSES:
         raise HTTPException(
             status.HTTP_409_CONFLICT, f"Cannot mark a {line.status} line done"
+        )
+    if float(line.qty_fed) <= _QTY_EPSILON and float(line.quantity) > _QTY_EPSILON:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot mark done - nothing has been fed yet for this line. "
+            "Scan at least one HU box first.",
         )
     line.status = RequestLineStatus.DONE
     _freeze_feed_history(db, line, user)
@@ -851,6 +1083,7 @@ def get_history(
             Request.id.label("request_id"),
             RequestLine.material_code.label("material_code"),
             Material.description.label("material_desc"),
+            Material.uom.label("uom"),
             ProductionLine.name.label("production_line"),
             PartNumber.part_number.label("part_number"),
             RequestLine.quantity.label("qty_requested"),
@@ -920,6 +1153,7 @@ def get_history(
                 request_id=r.request_id,
                 material_code=r.material_code,
                 material_desc=r.material_desc,
+                uom=r.uom,
                 production_line=r.production_line,
                 part_number=r.part_number,
                 qty_requested=float(r.qty_requested),
@@ -937,3 +1171,234 @@ def get_history(
             )
         )
     return items
+
+
+def list_pending_unplanned_requests(db: Session) -> list[UnplannedApprovalItem]:
+    """Pending unplanned requests for procurement/admin decisioning.
+
+    Returns one row per request with all requested materials/qty lines.
+    """
+    rows = db.execute(
+        select(
+            Request.id.label("request_id"),
+            Request.created_at.label("created_at"),
+            Request.note.label("reason"),
+            User.full_name.label("requested_by_name"),
+            User.personnel_id.label("requested_by_personnel_id"),
+            ProductionLine.name.label("production_line"),
+            PartNumber.part_number.label("part_number"),
+            RequestLine.material_code.label("material_code"),
+            Material.description.label("material_desc"),
+            Material.uom.label("uom"),
+            RequestLine.quantity.label("quantity"),
+        )
+        .join(RequestLine, RequestLine.request_id == Request.id)
+        .join(User, User.id == Request.requested_by)
+        .join(ProductionLine, ProductionLine.id == Request.production_line_id)
+        .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
+        .join(Material, Material.material_code == RequestLine.material_code)
+        .where(
+            Request.is_planned.is_(False),
+            Request.unplanned_status == "PENDING",
+            RequestLine.status.in_((RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS)),
+        )
+        .order_by(Request.created_at, Request.id, RequestLine.id)
+    ).all()
+
+    grouped: dict[int, UnplannedApprovalItem] = {}
+    for r in rows:
+        item = grouped.get(r.request_id)
+        if item is None:
+            item = UnplannedApprovalItem(
+                request_id=r.request_id,
+                requested_by_name=r.requested_by_name,
+                requested_by_personnel_id=r.requested_by_personnel_id,
+                production_line=r.production_line,
+                part_number=r.part_number,
+                reason=r.reason,
+                lines=[],
+                created_at=r.created_at,
+            )
+            grouped[r.request_id] = item
+        item.lines.append(
+            UnplannedApprovalLine(
+                material_code=r.material_code,
+                description=r.material_desc,
+                uom=r.uom,
+                quantity=float(r.quantity),
+            )
+        )
+
+    return list(grouped.values())
+
+
+def approve_unplanned_request(
+    db: Session, user: User, request_id: int
+) -> dict:
+    """Approve an unplanned request (Plan B) for warehouse visibility.
+    
+    Sets unplanned_status=APPROVED so the request appears in the warehouse queue.
+    Only procurement/admin can approve. Only PENDING unplanned requests can be approved.
+    """
+    req = db.get(Request, request_id)
+    if req is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    if req.is_planned or req.unplanned_status != "PENDING":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot approve a request that is not an unplanned pending request",
+        )
+
+    req.unplanned_status = "APPROVED"
+    req.approved_at = datetime.now(UTC).replace(tzinfo=None)
+    req.decided_by = user.id
+    db.commit()
+    return {"request_id": req.id, "status": "APPROVED"}
+
+
+def reject_unplanned_request(
+    db: Session, user: User, request_id: int, reason: str
+) -> dict:
+    """Reject an unplanned request (Plan B) — warehouse will not see it.
+    
+    Sets unplanned_status=REJECTED with a reason. Only PENDING unplanned requests can be rejected.
+    """
+    req = db.get(Request, request_id)
+    if req is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request not found")
+    if req.is_planned or req.unplanned_status != "PENDING":
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Cannot reject a request that is not an unplanned pending request",
+        )
+
+    req.unplanned_status = "REJECTED"
+    req.rejected_reason = reason
+    req.approved_at = datetime.now(UTC).replace(tzinfo=None)
+    req.decided_by = user.id
+    db.commit()
+    return {"request_id": req.id, "status": "REJECTED", "reason": reason}
+
+
+def confirm_return(db: Session, request_line_id: int, user: User) -> dict:
+    """Confirm a return line and restore stock on the source HU."""
+    line = db.get(RequestLine, request_line_id)
+    if line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
+
+    req = line.request
+    if not req.is_return:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Only return request lines can be confirmed",
+        )
+    if line.status != RequestLineStatus.SENT:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Cannot confirm return for a {line.status} line",
+        )
+    if req.source_request_line_id is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Return request has no source request line",
+        )
+
+    source_scan = db.scalar(
+        select(Scan)
+        .where(
+            Scan.request_line_id == req.source_request_line_id,
+            Scan.voided.is_(False),
+        )
+        .order_by(Scan.scanned_at.desc(), Scan.id.desc())
+        .limit(1)
+    )
+    if source_scan is None:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "No source scan found for the original request line",
+        )
+
+    qty_requested = float(line.quantity)
+    qty_decimal = Decimal(str(qty_requested))
+    now = _utcnow_naive()
+
+    line.status = RequestLineStatus.DONE
+    line.qty_fed = Decimal("0")
+    line.prepared_by = user.id
+    line.prepared_at = now
+
+    db.add(
+        Scan(
+            request_line_id=line.id,
+            hu=source_scan.hu,
+            qty_scanned=-qty_decimal,
+            storage_bin=source_scan.storage_bin,
+            batch=source_scan.batch,
+            scanned_by=user.id,
+            scanned_at=now,
+        )
+    )
+
+    stock_row = db.scalar(
+        select(Stock)
+        .where(Stock.hu == source_scan.hu)
+        .order_by(Stock.id.desc())
+        .limit(1)
+    )
+    if stock_row is None:
+        db.add(
+            Stock(
+                material_code=line.material_code,
+                storage_type=None,
+                storage_bin=source_scan.storage_bin,
+                hu=source_scan.hu,
+                batch=source_scan.batch,
+                quantity=qty_decimal,
+                last_updated=now,
+            )
+        )
+    else:
+        stock_row.quantity = stock_row.quantity + qty_decimal
+        stock_row.last_updated = now
+
+    db.commit()
+    return {
+        "request_line_id": line.id,
+        "status": "DONE",
+        "restored_hu": source_scan.hu,
+        "restored_qty": qty_requested,
+    }
+
+
+def reject_return(db: Session, request_line_id: int, reason: str, user_id: int) -> dict:
+    """Reject a return line: cancel it, keep stock unchanged, and log the reason."""
+    line = db.get(RequestLine, request_line_id)
+    if line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
+
+    req = line.request
+    if not req.is_return:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Only return request lines can be rejected",
+        )
+    if line.status != RequestLineStatus.SENT:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Cannot reject return in status {line.status}",
+        )
+
+    now = _utcnow_naive()
+    line.status = RequestLineStatus.CANCELLED
+    line.prepared_by = user_id
+    line.prepared_at = now
+    req.rejected_reason = reason.strip()
+    req.decided_by = user_id
+    req.approved_at = now
+
+    db.commit()
+    return {
+        "request_line_id": line.id,
+        "status": "CANCELLED",
+        "reason": req.rejected_reason,
+    }

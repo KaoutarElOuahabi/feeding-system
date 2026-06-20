@@ -31,9 +31,14 @@ import {
   Select,
   Snackbar,
   Stack,
+  Step,
+  StepLabel,
+  Stepper,
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import type { SelectChangeEvent } from '@mui/material';
 import AddCircleOutlineIcon from '@mui/icons-material/AddCircleOutline';
@@ -49,6 +54,7 @@ import { apiErrorMessage } from '../api/errors';
 import type {
   BomMaterial,
   PartMaterialPlan,
+  PartMaterialStock,
   PartNumber,
   ProductionLine,
   ProductionRequest,
@@ -90,6 +96,15 @@ interface SelectedMaterial {
   description: string | null;
   uom: string | null;
   quantity: string; // kept as string so the input can be edited freely
+  qtyPlannedToday: number;
+  weeklyRemaining: number;
+  unlimited: boolean;
+}
+
+interface ProcurementDraft {
+  materialCode: string;
+  qtyRequested: string;
+  comment: string;
 }
 
 /** True if an ISO timestamp (naive UTC from the backend) falls on today. */
@@ -104,23 +119,32 @@ function isToday(iso: string): boolean {
   );
 }
 
-function quantityError(value: string): string | null {
+function formatQty(qty: number, uom: string | null): string {
+  return `${qty} ${uom ?? 'pc'}`;
+}
+
+function quantityError(value: string, maxQty: number | null, uom: string | null = null): string | null {
   if (value.trim() === '') return 'Required';
   const num = Number(value);
   if (Number.isNaN(num)) return 'Not a number';
   if (num <= 0) return 'Must be > 0';
+  if (maxQty != null && num > maxQty) return `Cannot exceed ${formatQty(maxQty, uom)}`;
   return null;
 }
 
 /** A draggable + clickable material row in the left (available) panel. */
 function AvailableMaterialCard({
   material,
+  inHandQty,
   added,
   onAdd,
+  onRequestMore,
 }: {
   material: PartMaterialPlan;
+  inHandQty?: number;
   added: boolean;
   onAdd: () => void;
+  onRequestMore: () => void;
 }) {
   // Stock Control states: blocked (admin freeze, never addable), capped (amber,
   // addable up to what's left), or normal. A capped material with nothing left
@@ -170,9 +194,20 @@ function AvailableMaterialCard({
         <DragIndicatorIcon fontSize="small" />
       </Box>
       <Box sx={{ flexGrow: 1, minWidth: 0 }}>
-        <Typography variant="body2" fontWeight={600} noWrap>
-          {material.material_code}
-        </Typography>
+        <Stack direction="row" spacing={1} alignItems="center" sx={{ minWidth: 0 }}>
+          <Typography variant="body2" fontWeight={600} noWrap>
+            {material.material_code}
+          </Typography>
+          {inHandQty !== undefined && (
+            <Chip
+              size="small"
+              color="warning"
+              variant="outlined"
+              label={`WIP 325: ${formatQty(inHandQty, material.uom)}`}
+              sx={{ height: 20, fontWeight: 600 }}
+            />
+          )}
+        </Stack>
         <Typography variant="caption" color="text.secondary" noWrap display="block">
           {material.description ?? '—'}
         </Typography>
@@ -183,7 +218,12 @@ function AvailableMaterialCard({
         )}
         {capped && (
           <Typography variant="caption" color="warning.dark" display="block">
-            {`Limited — max ${material.cap_qty}/week · ${material.qty_weekly_used} used`}
+            Weekly limit reached
+          </Typography>
+        )}
+        {inHandQty !== undefined && (
+          <Typography variant="caption" color="text.secondary" display="block">
+            In hand before request: {formatQty(inHandQty, material.uom)}
           </Typography>
         )}
       </Box>
@@ -196,7 +236,18 @@ function AvailableMaterialCard({
           </span>
         </Tooltip>
       ) : limitReached ? (
-        <Chip icon={<BlockIcon />} label="Weekly limit reached" size="small" color="error" variant="outlined" />
+        <Stack direction="row" spacing={1} alignItems="center">
+          <Chip
+            icon={<BlockIcon />}
+            label="Weekly limit reached"
+            size="small"
+            color="error"
+            variant="outlined"
+          />
+          <Button size="small" variant="text" onClick={onRequestMore}>
+            Request more from procurement
+          </Button>
+        </Stack>
       ) : (
         <Tooltip title={added ? 'Already added' : 'Add to request'}>
           <span>
@@ -211,6 +262,8 @@ function AvailableMaterialCard({
 }
 
 export function ProductionNew() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const queryClient = useQueryClient();
 
   const [lineId, setLineId] = useState<number | ''>('');
@@ -220,6 +273,7 @@ export function ProductionNew() {
   const [toast, setToast] = useState<{ msg: string; severity: ToastSeverity } | null>(null);
   // Soft double-send confirm: re-requesting the same PN today is allowed.
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [procurementDraft, setProcurementDraft] = useState<ProcurementDraft | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
 
@@ -273,6 +327,23 @@ export function ProductionNew() {
     },
   });
 
+  const materialStockQuery = useQuery({
+    queryKey: ['pn-materials-stock', partId],
+    enabled: partId !== '',
+    queryFn: async () => {
+      const { data } = await apiClient.get<PartMaterialStock[]>(
+        `/part-numbers/${partId}/materials-stock`,
+      );
+      return data;
+    },
+  });
+
+  const stockByCode = useMemo(() => {
+    const map = new Map<string, PartMaterialStock>();
+    for (const row of materialStockQuery.data ?? []) map.set(row.material_code, row);
+    return map;
+  }, [materialStockQuery.data]);
+
   // The active source for the materials panel — same PartMaterialPlan shape either way.
   const activeMaterialsQuery = isUnplanned ? bomMaterialsQuery : materialsQuery;
   const displayMaterials: PartMaterialPlan[] = useMemo(
@@ -315,6 +386,26 @@ export function ProductionNew() {
     },
   });
 
+  const procurementMutation = useMutation({
+    mutationFn: async (payload: {
+      production_line_id: number;
+      part_number_id: number;
+      material_code: string;
+      qty_requested: number;
+      requester_comment: string | null;
+    }) => {
+      const { data } = await apiClient.post('/procurement-requests', payload);
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Procurement request sent.', severity: 'success' });
+      setProcurementDraft(null);
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to create procurement request.'), severity: 'error' });
+    },
+  });
+
   const selectedCodes = useMemo(() => new Set(selected.map((s) => s.material_code)), [selected]);
 
   // Has this part number already been requested (non-cancelled) today?
@@ -348,6 +439,10 @@ export function ProductionNew() {
 
   function addMaterial(material: PartMaterialPlan) {
     if (material.qty_weekly_remaining <= 0) return; // weekly limit reached
+    const unlimited = material.qty_weekly_remaining >= UNPLANNED_REMAINING;
+    const prefillQty = unlimited
+      ? '1'
+      : String(material.qty_weekly_remaining);
     setSelected((prev) =>
       prev.some((s) => s.material_code === material.material_code)
         ? prev
@@ -357,7 +452,10 @@ export function ProductionNew() {
               material_code: material.material_code,
               description: material.description,
               uom: material.uom,
-              quantity: '', // team leader types the exact qty they need
+              quantity: prefillQty,
+              qtyPlannedToday: material.qty_planned_today,
+              weeklyRemaining: material.qty_weekly_remaining,
+              unlimited,
             },
           ],
     );
@@ -374,7 +472,17 @@ export function ProductionNew() {
   }
 
   function updateQuantity(code: string, quantity: string) {
-    setSelected((prev) => prev.map((s) => (s.material_code === code ? { ...s, quantity } : s)));
+    setSelected((prev) =>
+      prev.map((s) => {
+        if (s.material_code !== code) return s;
+        if (quantity.trim() === '') return { ...s, quantity };
+        const parsed = Number(quantity);
+        if (Number.isNaN(parsed)) return { ...s, quantity };
+        if (s.unlimited) return { ...s, quantity };
+        const clamped = Math.min(Math.max(parsed, 1), s.weeklyRemaining);
+        return { ...s, quantity: String(clamped) };
+      }),
+    );
   }
 
   function handleDragStart(event: DragStartEvent) {
@@ -399,7 +507,19 @@ export function ProductionNew() {
     [displayMaterials, selectedCodes],
   );
 
-  const hasInvalidQuantity = selected.some((s) => quantityError(s.quantity) !== null);
+  const hasInvalidQuantity = selected.some((s) =>
+    quantityError(s.quantity, s.unlimited ? null : s.weeklyRemaining, s.uom) !== null,
+  );
+
+  const flowSteps = ['Line', 'Part Number', 'Materials', 'Review', 'Send'];
+  const activeStep = useMemo(() => {
+    if (lineId === '') return 0;
+    if (partId === '') return 1;
+    if (selected.length === 0) return 2;
+    if (hasInvalidQuantity) return 3;
+    return 4;
+  }, [lineId, partId, selected.length, hasInvalidQuantity]);
+
   const canSend =
     lineId !== '' &&
     partId !== '' &&
@@ -430,6 +550,30 @@ export function ProductionNew() {
     doSend();
   }
 
+  const procurementQtyError =
+    procurementDraft === null
+      ? null
+      : quantityError(procurementDraft.qtyRequested, null, null);
+
+  const procurementUom = useMemo(() => {
+    if (!procurementDraft) return null;
+    return displayMaterials.find((m) => m.material_code === procurementDraft.materialCode)?.uom ?? null;
+  }, [displayMaterials, procurementDraft]);
+
+  function submitProcurementRequest() {
+    if (lineId === '' || partId === '' || procurementDraft === null || procurementQtyError !== null) {
+      return;
+    }
+    procurementMutation.mutate({
+      production_line_id: lineId,
+      part_number_id: partId,
+      material_code: procurementDraft.materialCode,
+      qty_requested: Number(procurementDraft.qtyRequested),
+      requester_comment:
+        procurementDraft.comment.trim() === '' ? null : procurementDraft.comment.trim(),
+    });
+  }
+
   return (
     <DndContext
       sensors={sensors}
@@ -439,13 +583,21 @@ export function ProductionNew() {
     >
       <Stack spacing={3}>
         <Box>
-          <Typography variant="h5" gutterBottom>
+          <Typography component="h1" variant="h1">
             New Request
           </Typography>
-          <Typography color="text.secondary">
-            Pick a line and a running part number, add the materials you need (drag, “+”, or “Feed
-            all”), type the quantity you need for each, and send.
+          <Typography variant="body2">
+            Team Leader view · {new Date().toLocaleDateString()} · Select line and PN, then request materials
           </Typography>
+          <Box sx={{ mt: 1.25, overflowX: 'auto', pb: 0.25 }}>
+            <Stepper activeStep={activeStep} alternativeLabel sx={{ minWidth: 560 }}>
+              {flowSteps.map((label, index) => (
+                <Step key={label} completed={index < activeStep}>
+                  <StepLabel>{`${index + 1}. ${label}`}</StepLabel>
+                </Step>
+              ))}
+            </Stepper>
+          </Box>
         </Box>
 
         {/* Selectors */}
@@ -580,8 +732,17 @@ export function ProductionNew() {
                   <AvailableMaterialCard
                     key={material.material_code}
                     material={material}
+                    inHandQty={stockByCode.get(material.material_code)?.qty_in_wip}
                     added={selectedCodes.has(material.material_code)}
                     onAdd={() => addMaterial(material)}
+                    onRequestMore={() => {
+                      if (lineId === '') return;
+                      setProcurementDraft({
+                        materialCode: material.material_code,
+                        qtyRequested: '',
+                        comment: '',
+                      });
+                    }}
                   />
                 ))}
               </Stack>
@@ -627,7 +788,19 @@ export function ProductionNew() {
             ) : (
               <Stack spacing={1.5}>
                 {selected.map((item) => {
-                  const error = quantityError(item.quantity);
+                  const maxQty = item.unlimited ? null : item.weeklyRemaining;
+                  const error = quantityError(item.quantity, maxQty, item.uom);
+                  const numericQty = Number(item.quantity);
+                  const showOverTodayWarning =
+                    error === null &&
+                    Number.isFinite(numericQty) &&
+                    numericQty > item.qtyPlannedToday &&
+                    (item.unlimited || numericQty <= item.weeklyRemaining);
+                  const helper =
+                    error ??
+                    (showOverTodayWarning
+                      ? `Above today's plan (${formatQty(item.qtyPlannedToday, item.uom)}) but within weekly limit`
+                      : ' ');
                   return (
                     <Paper key={item.material_code} variant="outlined" sx={{ p: 1.5 }}>
                       <Box sx={{ display: 'flex', alignItems: 'flex-start', gap: 1 }}>
@@ -645,15 +818,23 @@ export function ProductionNew() {
                           </Typography>
                         </Box>
                         <TextField
-                          label="Qty"
+                          label={`Qty (${item.uom ?? 'pc'})`}
                           size="small"
                           type="number"
                           value={item.quantity}
                           onChange={(e) => updateQuantity(item.material_code, e.target.value)}
                           error={error !== null}
-                          helperText={error ?? ' '}
-                          inputProps={{ min: 0, step: 'any' }}
-                          sx={{ width: 120 }}
+                          color={showOverTodayWarning ? 'warning' : 'primary'}
+                          helperText={helper}
+                          FormHelperTextProps={{
+                            sx: showOverTodayWarning ? { color: 'warning.main' } : undefined,
+                          }}
+                          inputProps={{
+                            min: 1,
+                            max: item.unlimited ? undefined : item.weeklyRemaining,
+                            step: 'any',
+                          }}
+                          sx={{ width: 120, '& .MuiInputBase-root': { minHeight: 48 } }}
                         />
                         <Tooltip title="Remove">
                           <IconButton
@@ -674,11 +855,24 @@ export function ProductionNew() {
         </Box>
 
         {/* Actions */}
-        <Box sx={{ display: 'flex', justifyContent: 'flex-end', gap: 2 }}>
+        <Box
+          sx={{
+            display: 'flex',
+            justifyContent: 'flex-end',
+            gap: 2,
+            position: { xs: 'sticky', sm: 'static' },
+            bottom: { xs: 0, sm: 'auto' },
+            p: { xs: 1.5, sm: 0 },
+            bgcolor: { xs: 'background.paper', sm: 'transparent' },
+            borderTop: { xs: '1px solid #E0E0E0', sm: 'none' },
+            zIndex: 10,
+          }}
+        >
           <Button
             variant="outlined"
             onClick={resetForm}
             disabled={createMutation.isPending || (lineId === '' && selected.length === 0)}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
           >
             Reset
           </Button>
@@ -693,6 +887,7 @@ export function ProductionNew() {
             }
             onClick={handleSend}
             disabled={!canSend}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
           >
             Send
           </Button>
@@ -712,7 +907,7 @@ export function ProductionNew() {
       </DragOverlay>
 
       {/* Soft double-send confirm — re-requesting creates a NEW separate request. */}
-      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)}>
+      <Dialog open={confirmOpen} onClose={() => setConfirmOpen(false)} fullScreen={isMobile}>
         <DialogTitle>Already requested today</DialogTitle>
         <DialogContent>
           <DialogContentText>
@@ -725,6 +920,74 @@ export function ProductionNew() {
           <Button onClick={() => setConfirmOpen(false)}>Cancel</Button>
           <Button variant="contained" startIcon={<SendIcon />} onClick={doSend}>
             Send anyway
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={procurementDraft !== null}
+        onClose={() => {
+          if (!procurementMutation.isPending) setProcurementDraft(null);
+        }}
+        fullWidth
+        fullScreen={isMobile}
+        maxWidth="sm"
+      >
+        <DialogTitle>Request More From Procurement</DialogTitle>
+        <DialogContent>
+          <Stack spacing={2} sx={{ mt: 0.5 }}>
+            <DialogContentText>
+              Weekly limit is reached for <strong>{procurementDraft?.materialCode}</strong>. Request an
+              additional quantity from procurement.
+            </DialogContentText>
+            <TextField
+              label="Material"
+              value={procurementDraft?.materialCode ?? ''}
+              disabled
+              fullWidth
+            />
+            <TextField
+              label={`Extra Qty Needed (${procurementUom ?? 'pc'})`}
+              type="number"
+              value={procurementDraft?.qtyRequested ?? ''}
+              onChange={(e) =>
+                setProcurementDraft((prev) =>
+                  prev ? { ...prev, qtyRequested: e.target.value } : prev,
+                )
+              }
+              error={procurementQtyError !== null}
+              helperText={procurementQtyError ?? ' '}
+              inputProps={{ min: 1, step: 'any' }}
+              fullWidth
+            />
+            <TextField
+              label="Comment"
+              multiline
+              minRows={3}
+              value={procurementDraft?.comment ?? ''}
+              onChange={(e) =>
+                setProcurementDraft((prev) =>
+                  prev ? { ...prev, comment: e.target.value } : prev,
+                )
+              }
+              placeholder="Why is more quantity needed?"
+              fullWidth
+            />
+          </Stack>
+        </DialogContent>
+        <DialogActions>
+          <Button
+            onClick={() => setProcurementDraft(null)}
+            disabled={procurementMutation.isPending}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            onClick={submitProcurementRequest}
+            disabled={procurementMutation.isPending || procurementQtyError !== null}
+          >
+            Send Request
           </Button>
         </DialogActions>
       </Dialog>

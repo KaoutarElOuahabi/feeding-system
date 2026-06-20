@@ -24,6 +24,8 @@ import {
   TableContainer,
   TableHead,
   TableRow,
+  Tabs,
+  Tab,
   TextField,
   Tooltip,
   Typography,
@@ -39,6 +41,8 @@ import EditIcon from '@mui/icons-material/Edit';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
+import UndoIcon from '@mui/icons-material/Undo';
+import CancelIcon from '@mui/icons-material/Cancel';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
@@ -79,12 +83,51 @@ const STATUS_CHIP: Record<RequestLineStatus, { label: string; color: ChipProps['
 // Open lines can still be fed/closed; DONE/CANCELLED are read-only history.
 const OPEN_STATUSES: RequestLineStatus[] = ['SENT', 'IN_PROGRESS'];
 
+const STICKY_TABLE_CONTAINER_SX = {
+  maxHeight: '58vh',
+  overflowY: 'auto',
+};
+
+const STICKY_HEADER_CELL_SX = {
+  bgcolor: '#CFD8DC',
+  fontWeight: 700,
+  zIndex: 2,
+  color: '#263238',
+};
+
 function formatTimestamp(iso: string): string {
   // Backend stores naive UTC; treat the string as UTC so local time is correct.
   const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString();
+}
+
+function extractReturnCause(note: string | null): string {
+  if (!note) return 'Return';
+  if (note.startsWith('Return: ')) {
+    const withoutPrefix = note.slice('Return: '.length);
+    const sepIndex = withoutPrefix.indexOf(' - ');
+    return sepIndex >= 0 ? withoutPrefix.slice(0, sepIndex) : withoutPrefix;
+  }
+  return note;
+}
+
+function formatElapsed(iso: string): string {
+  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
+  const start = new Date(normalized);
+  if (Number.isNaN(start.getTime())) return '—';
+  const deltaMs = Date.now() - start.getTime();
+  if (deltaMs < 0) return '0m';
+  const mins = Math.floor(deltaMs / 60000);
+  if (mins < 60) return `${mins}m`;
+  const hours = Math.floor(mins / 60);
+  const remMins = mins % 60;
+  return `${hours}h ${remMins}m`;
+}
+
+function formatQty(qty: number, uom: string | null): string {
+  return `${qty} ${uom ?? 'pc'}`;
 }
 
 export function WarehousePrep() {
@@ -95,7 +138,7 @@ export function WarehousePrep() {
   const [status, setStatus] = useState<StatusFilter>('OPEN');
   const [committedLineId, setCommittedLineId] = useState<number | ''>('');
   const [committedStatus, setCommittedStatus] = useState<StatusFilter>('OPEN');
-  const [submitted, setSubmitted] = useState(false);
+  const [submitted, setSubmitted] = useState(true);
 
   // Scan fields: scan an HU box; quantity is optional (defaults to the whole box).
   const [hu, setHu] = useState('');
@@ -109,6 +152,10 @@ export function WarehousePrep() {
     msg: string;
     severity: 'success' | 'error' | 'warning';
   } | null>(null);
+  const [activeTab, setActiveTab] = useState<'queue' | 'returns'>('queue');
+  const [returnsTab, setReturnsTab] = useState<'pending' | 'history'>('pending');
+  const [rejectingId, setRejectingId] = useState<number | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
 
   // Deep link from the Coming Requests board: ?line_id=&status=&focus= pre-loads
   // the queue on that line and expands the clicked request line, ready to scan.
@@ -161,6 +208,28 @@ export function WarehousePrep() {
   // The backend already filters by the committed status; show what it returns.
   const rows = queueQuery.data ?? [];
 
+  const returnsQuery = useQuery({
+    queryKey: ['warehouse-returns', 'pending'],
+    refetchInterval: REFRESH_INTERVAL_MS,
+    queryFn: async () => {
+      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/returns', {
+        params: { status: 'PENDING' },
+      });
+      return data;
+    },
+  });
+
+  const returnsHistoryQuery = useQuery({
+    queryKey: ['warehouse-returns', 'history'],
+    refetchInterval: REFRESH_INTERVAL_MS,
+    queryFn: async () => {
+      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/returns', {
+        params: { status: 'HISTORY' },
+      });
+      return data;
+    },
+  });
+
   function refreshQueue() {
     queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
     queryClient.invalidateQueries({ queryKey: ['line-scans'] });
@@ -170,9 +239,11 @@ export function WarehousePrep() {
   // Shared toast for any feed outcome (scan or manual box). The over-feed guard
   // caps the fed qty to what the line still needed; surface that as a warning.
   function showScanOutcome(result: ScanResult) {
-    if (result.over_fed_capped) {
+    if (result.capped) {
       setToast({
-        msg: `Only ${result.qty_scanned} more needed — fed ${result.qty_scanned}, ${result.qty_left_in_box} remains in the box. (${result.qty_fed} of ${result.qty_requested})`,
+        msg:
+          result.cap_message ??
+          `Only ${result.qty_scanned} more needed — fed ${result.qty_scanned}, ${result.qty_left_in_box} remains in the box. (${result.qty_fed} of ${result.qty_requested})`,
         severity: 'warning',
       });
     } else {
@@ -250,6 +321,39 @@ export function WarehousePrep() {
     },
   });
 
+  const confirmReturnMutation = useMutation({
+    mutationFn: async (requestLineId: number) => {
+      const { data } = await apiClient.post(`/warehouse/return-lines/${requestLineId}/confirm`);
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Return confirmed and stock restored.', severity: 'success' });
+      refreshQueue();
+      queryClient.invalidateQueries({ queryKey: ['warehouse-returns'] });
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to confirm return.'), severity: 'error' });
+    },
+  });
+
+  const rejectReturnMutation = useMutation({
+    mutationFn: async ({ requestLineId, reason }: { requestLineId: number; reason: string }) => {
+      const { data } = await apiClient.post(`/warehouse/return-lines/${requestLineId}/reject`, {
+        reason,
+      });
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Return rejected. Stock unchanged.', severity: 'success' });
+      setRejectingId(null);
+      setRejectReason('');
+      queryClient.invalidateQueries({ queryKey: ['warehouse-returns'] });
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to reject return.'), severity: 'error' });
+    },
+  });
+
   function resetScanFields() {
     setHu('');
     setQty('');
@@ -265,10 +369,14 @@ export function WarehousePrep() {
       setToast({ msg: 'Quantity must be a positive number.', severity: 'error' });
       return;
     }
+    // When a specific row is expanded (typically via Coming Requests deep-link),
+    // include its PN so shared materials on the same line target the correct request line.
+    const focusedRow = rows.find((row) => expanded.has(row.request_line_id));
     scanMutation.mutate({
       hu: box,
       qty: parsedQty,
       line_id: committedLineId === '' ? undefined : committedLineId,
+      part_number_id: focusedRow?.part_number_id ?? undefined,
     });
   }
 
@@ -309,15 +417,26 @@ export function WarehousePrep() {
 
   return (
     <Stack spacing={3}>
-      <Box>
-        <Typography variant="h5" gutterBottom>
-          Warehouse Preparation
-        </Typography>
-        <Typography color="text.secondary">
-          Filter the queue, then scan each HU box to feed it. The box's material, quantity and bin
-          are read from stock — the scan is the proof of feeding. Close a line with Mark done.
-        </Typography>
+      <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2 }}>
+        <Box>
+          <Typography component="h1" variant="h1">
+            Scan To Feed
+          </Typography>
+          <Typography variant="body2">
+            Logistics view · {new Date().toLocaleDateString()} · Scan boxes and action returns
+          </Typography>
+        </Box>
       </Box>
+
+      <Paper sx={{ px: 2, pt: 1 }}>
+        <Tabs value={activeTab} onChange={(_, v) => setActiveTab(v)}>
+          <Tab value="queue" label="Queue" />
+          <Tab value="returns" label="Returns" />
+        </Tabs>
+      </Paper>
+
+      {activeTab === 'queue' && (
+        <>
 
       {/* Filter row */}
       <Paper sx={{ p: 3 }}>
@@ -379,11 +498,10 @@ export function WarehousePrep() {
         )}
       </Paper>
 
-      {/* Scan row */}
       <Paper sx={{ p: 3 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
           <QrCodeScannerIcon color="primary" />
-          <Typography variant="subtitle1" fontWeight={600}>
+          <Typography variant="h2">
             Scan HU box
           </Typography>
         </Box>
@@ -400,7 +518,7 @@ export function WarehousePrep() {
             autoComplete="off"
             disabled={scanMutation.isPending}
             // Large, tap-friendly scan field for phones on the floor.
-            sx={{ '& input': { fontSize: { xs: '1.25rem', sm: '1rem' }, py: { xs: 2, sm: 1 } } }}
+            sx={{ '& input': { fontSize: { xs: '1.25rem', sm: '1rem' }, py: { xs: 2, sm: 1 } }, '& .MuiInputBase-root': { minHeight: 48 } }}
           />
           <TextField
             label="Qty (optional)"
@@ -417,7 +535,7 @@ export function WarehousePrep() {
             variant="contained"
             onClick={submitScan}
             disabled={scanMutation.isPending || hu.trim() === ''}
-            sx={{ height: 56, px: 4, width: { xs: '100%', sm: 'auto' }, fontSize: '1.1rem' }}
+            sx={{ minHeight: 48, px: 4, width: { xs: '100%', sm: 'auto' }, fontSize: '1rem' }}
           >
             Feed
           </Button>
@@ -451,20 +569,20 @@ export function WarehousePrep() {
             <Typography color="text.secondary">No request lines match this filter.</Typography>
           </Box>
         ) : (
-          <TableContainer>
-            <Table>
+          <TableContainer sx={STICKY_TABLE_CONTAINER_SX}>
+            <Table stickyHeader>
               <TableHead>
-                <TableRow>
-                  <TableCell sx={{ width: 48 }} />
-                  <TableCell>Material</TableCell>
-                  <TableCell>Line / PN</TableCell>
-                  <TableCell align="right">Requested</TableCell>
-                  <TableCell>Fed</TableCell>
-                  <TableCell align="right">Stock</TableCell>
-                  <TableCell>Status</TableCell>
-                  <TableCell>Requested By</TableCell>
-                  <TableCell>Requested At</TableCell>
-                  <TableCell align="right">Actions</TableCell>
+                <TableRow sx={{ bgcolor: '#CFD8DC' }}>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, width: 48 }} />
+                  <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX}>Line / PN</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Requested</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX}>Fed</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Stock / WIP</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX}>Status</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX}>Requested By</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX}>Requested At</TableCell>
+                  <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
@@ -480,7 +598,17 @@ export function WarehousePrep() {
                       : 0;
                   return (
                     <Fragment key={item.request_line_id}>
-                      <TableRow hover>
+                      <TableRow
+                        hover
+                        sx={
+                          isOpen
+                            ? {
+                                bgcolor: '#B2DFDB',
+                                '&:hover': { bgcolor: '#80CBC4' },
+                              }
+                            : undefined
+                        }
+                      >
                         <TableCell>
                           <IconButton
                             size="small"
@@ -518,10 +646,10 @@ export function WarehousePrep() {
                               item.qty_requested > item.qty_weekly_total;
                             const planParts: string[] = [];
                             if (item.qty_planned_today != null) {
-                              planParts.push(`plan today ${item.qty_planned_today}`);
+                              planParts.push(`plan today ${formatQty(item.qty_planned_today, item.uom)}`);
                             }
                             if (item.qty_weekly_total != null) {
-                              planParts.push(`week ${item.qty_weekly_total}`);
+                              planParts.push(`week ${formatQty(item.qty_weekly_total, item.uom)}`);
                             }
                             return (
                               <>
@@ -530,7 +658,7 @@ export function WarehousePrep() {
                                   fontWeight={600}
                                   color={overPlan ? 'error.main' : 'text.primary'}
                                 >
-                                  {item.qty_requested}
+                                  {formatQty(item.qty_requested, item.uom)}
                                 </Typography>
                                 {isUnplanned ? (
                                   <Box sx={{ mt: 0.5 }}>
@@ -559,7 +687,7 @@ export function WarehousePrep() {
                         </TableCell>
                         <TableCell sx={{ minWidth: 140 }}>
                           <Typography variant="body2">
-                            {item.qty_fed} / {item.qty_requested}
+                            {formatQty(item.qty_fed, item.uom)} / {formatQty(item.qty_requested, item.uom)}
                           </Typography>
                           <LinearProgress
                             variant="determinate"
@@ -568,7 +696,14 @@ export function WarehousePrep() {
                             sx={{ mt: 0.5, borderRadius: 1 }}
                           />
                         </TableCell>
-                        <TableCell align="right">{item.qty_in_stock}</TableCell>
+                        <TableCell align="right">
+                          <Typography variant="body2" fontWeight={600}>
+                            {formatQty(item.qty_in_stock, item.uom)}
+                          </Typography>
+                          <Typography variant="caption" color="text.secondary" display="block">
+                            WIP 325: {formatQty(item.qty_in_wip, item.uom)}
+                          </Typography>
+                        </TableCell>
                         <TableCell>
                           <Chip size="small" label={chip.label} color={chip.color} />
                         </TableCell>
@@ -598,7 +733,10 @@ export function WarehousePrep() {
                         </TableCell>
                       </TableRow>
                       <TableRow>
-                        <TableCell sx={{ py: 0, border: 0 }} colSpan={10}>
+                        <TableCell
+                          sx={{ py: 0, border: 0 }}
+                          colSpan={10}
+                        >
                           <Collapse in={isOpen} timeout="auto" unmountOnExit>
                             <BoxesToFeed
                               requestLineId={item.request_line_id}
@@ -645,6 +783,208 @@ export function WarehousePrep() {
           </TableContainer>
         )}
       </Paper>
+        </>
+      )}
+
+      {activeTab === 'returns' && (
+        <>
+          <Paper sx={{ px: 2, pt: 1 }}>
+            <Tabs value={returnsTab} onChange={(_, v) => setReturnsTab(v)}>
+              <Tab value="pending" label="Pending returns" />
+              <Tab value="history" label="Return history" />
+            </Tabs>
+          </Paper>
+
+          {(returnsQuery.isError || returnsHistoryQuery.isError) && (
+            <Alert severity="error">
+              {apiErrorMessage(returnsQuery.error ?? returnsHistoryQuery.error, 'Failed to load return lines.')}
+            </Alert>
+          )}
+
+          {returnsTab === 'pending' && (
+            <Paper>
+              {returnsQuery.isLoading ? (
+                <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+                  <CircularProgress />
+                </Box>
+              ) : (returnsQuery.data ?? []).length === 0 ? (
+                <Box sx={{ py: 6, textAlign: 'center' }}>
+                  <Typography color="text.secondary">No pending return lines.</Typography>
+                </Box>
+              ) : (
+                <TableContainer sx={STICKY_TABLE_CONTAINER_SX}>
+                  <Table stickyHeader>
+                    <TableHead>
+                      <TableRow sx={{ bgcolor: '#CFD8DC' }}>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Line</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Qty to return</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Cause</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Requested by</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Time waiting</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Actions</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {(returnsQuery.data ?? []).map((item) => (
+                        <TableRow key={item.request_line_id} hover>
+                          <TableCell>
+                            <Typography variant="body2" fontWeight={600}>
+                              {item.material_code}
+                            </Typography>
+                            {item.material_desc && (
+                              <Typography variant="caption" color="text.secondary">
+                                {item.material_desc}
+                              </Typography>
+                            )}
+                          </TableCell>
+                          <TableCell>{item.production_line}</TableCell>
+                          <TableCell align="right">{formatQty(item.qty_requested, item.uom)}</TableCell>
+                          <TableCell>{extractReturnCause(item.note)}</TableCell>
+                          <TableCell>
+                            <Typography variant="body2">{item.requested_by_name}</Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              ID {item.requested_by_personnel_id}
+                            </Typography>
+                          </TableCell>
+                          <TableCell>{formatElapsed(item.requested_at)}</TableCell>
+                          <TableCell align="right">
+                            <Stack direction="column" spacing={1} alignItems="flex-end">
+                              <Stack direction="row" spacing={1}>
+                                <Button
+                                  size="small"
+                                  variant="contained"
+                                  color="warning"
+                                  startIcon={<UndoIcon />}
+                                  disabled={
+                                    confirmReturnMutation.isPending &&
+                                    confirmReturnMutation.variables === item.request_line_id
+                                  }
+                                  onClick={() => confirmReturnMutation.mutate(item.request_line_id)}
+                                >
+                                  Confirm received
+                                </Button>
+                                <Button
+                                  size="small"
+                                  variant="outlined"
+                                  color="error"
+                                  startIcon={<CancelIcon />}
+                                  onClick={() => {
+                                    setRejectingId(item.request_line_id);
+                                    setRejectReason('');
+                                  }}
+                                >
+                                  Reject
+                                </Button>
+                              </Stack>
+                              {rejectingId === item.request_line_id && (
+                                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                                  <TextField
+                                    size="small"
+                                    label="Reject reason"
+                                    value={rejectReason}
+                                    onChange={(e) => setRejectReason(e.target.value)}
+                                  />
+                                  <Button
+                                    size="small"
+                                    color="error"
+                                    variant="contained"
+                                    disabled={rejectReason.trim() === '' || rejectReturnMutation.isPending}
+                                    onClick={() =>
+                                      rejectReturnMutation.mutate({
+                                        requestLineId: item.request_line_id,
+                                        reason: rejectReason.trim(),
+                                      })
+                                    }
+                                  >
+                                    Submit
+                                  </Button>
+                                </Stack>
+                              )}
+                            </Stack>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+            </Paper>
+          )}
+
+          {returnsTab === 'history' && (
+            <Paper>
+              {returnsHistoryQuery.isLoading ? (
+                <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
+                  <CircularProgress />
+                </Box>
+              ) : (returnsHistoryQuery.data ?? []).length === 0 ? (
+                <Box sx={{ py: 6, textAlign: 'center' }}>
+                  <Typography color="text.secondary">No return history yet.</Typography>
+                </Box>
+              ) : (
+                <TableContainer sx={STICKY_TABLE_CONTAINER_SX}>
+                  <Table stickyHeader>
+                    <TableHead>
+                      <TableRow sx={{ bgcolor: '#CFD8DC' }}>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Line</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Qty</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Cause</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Requested by</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Result</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Actioned by</TableCell>
+                        <TableCell sx={STICKY_HEADER_CELL_SX}>Date</TableCell>
+                      </TableRow>
+                    </TableHead>
+                    <TableBody>
+                      {(returnsHistoryQuery.data ?? []).map((item) => (
+                        <TableRow key={item.request_line_id} hover>
+                          <TableCell>
+                            <Typography variant="body2" fontWeight={600}>
+                              {item.material_code}
+                            </Typography>
+                            {item.material_desc && (
+                              <Typography variant="caption" color="text.secondary">
+                                {item.material_desc}
+                              </Typography>
+                            )}
+                          </TableCell>
+                          <TableCell>{item.production_line}</TableCell>
+                          <TableCell align="right">{formatQty(item.qty_requested, item.uom)}</TableCell>
+                          <TableCell>{extractReturnCause(item.note)}</TableCell>
+                          <TableCell>
+                            <Typography variant="body2">{item.requested_by_name}</Typography>
+                            <Typography variant="caption" color="text.secondary">
+                              ID {item.requested_by_personnel_id}
+                            </Typography>
+                          </TableCell>
+                          <TableCell>
+                            {item.status === 'DONE' ? (
+                              <Chip size="small" color="success" label="Received" />
+                            ) : (
+                              <Stack spacing={0.25}>
+                                <Chip size="small" color="error" label="Rejected" />
+                                {item.rejected_reason && (
+                                  <Typography variant="caption" color="text.secondary">
+                                    {item.rejected_reason}
+                                  </Typography>
+                                )}
+                              </Stack>
+                            )}
+                          </TableCell>
+                          <TableCell>{item.actioned_by_name ?? '—'}</TableCell>
+                          <TableCell>{item.actioned_at ? formatTimestamp(item.actioned_at) : '—'}</TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                </TableContainer>
+              )}
+            </Paper>
+          )}
+        </>
+      )}
 
       <Snackbar
         open={toast !== null}

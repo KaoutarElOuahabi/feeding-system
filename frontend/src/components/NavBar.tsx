@@ -7,9 +7,13 @@ import {
   Avatar,
   Badge,
   Box,
+  Chip,
+  Drawer,
   Divider,
-  IconButton,
+  List,
+  ListItemButton,
   ListItemText,
+  IconButton,
   Menu,
   MenuItem,
   Tab,
@@ -30,8 +34,8 @@ import { roleLabel } from '../auth/roles';
 // Keep the Unplanned badge in step with the live board (same cadence).
 const UNPLANNED_REFRESH_MS = 5_000;
 
-// Only roles with real screens have nav items. procurement / planner / manager
-// keep their DB role but have no UI pages in V1.
+// Only roles with real screens have nav items.
+// planner / manager keep their DB role but have no UI pages in V1.
 const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   team_leader: [
     { label: 'New Request', path: '/production/new' },
@@ -43,10 +47,11 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'Warehouse', path: '/warehouse' },
     { label: 'History', path: '/history' },
   ],
-  procurement: [],
+  procurement: [{ label: 'Unplanned Approvals', path: '/unplanned-approvals' }],
   planner: [],
   manager: [],
   admin: [
+    { label: 'Unplanned Approvals', path: '/unplanned-approvals' },
     { label: 'Users', path: '/admin/users' },
     { label: 'Control List', path: '/control' },
     { label: 'Stock Control', path: '/stock-control' },
@@ -105,7 +110,7 @@ export function NavBar() {
   }
 
   return (
-    <AppBar position="static" color="primary">
+    <AppBar position="sticky" color="primary" sx={{ top: 0 }}>
       <Toolbar sx={{ gap: { xs: 1, md: 2 } }}>
         {/* Hamburger on mobile (only when there are items to show). */}
         {isMobile && items.length > 0 && (
@@ -120,34 +125,39 @@ export function NavBar() {
                 <MenuIcon />
               </Badge>
             </IconButton>
-            <Menu
-              anchorEl={navAnchorEl}
+            <Drawer
+              anchor="left"
               open={navAnchorEl !== null}
               onClose={() => setNavAnchorEl(null)}
+              PaperProps={{ sx: { width: 280, p: 1.5 } }}
             >
-              {items.map((item) => (
-                <MenuItem
-                  key={item.path}
-                  selected={item.path === current}
-                  onClick={() => go(item.path)}
-                >
-                  <ListItemText>{item.label}</ListItemText>
-                  {item.path === '/unplanned' && unplannedCount > 0 && (
-                    <Badge color="error" badgeContent={unplannedCount} max={99} sx={{ ml: 2 }} />
-                  )}
-                </MenuItem>
-              ))}
-            </Menu>
+              <Typography variant="h2" sx={{ px: 1, py: 1, color: 'primary.main' }}>
+                Feeding System
+              </Typography>
+              <List>
+                {items.map((item) => (
+                  <ListItemButton
+                    key={item.path}
+                    selected={item.path === current}
+                    onClick={() => go(item.path)}
+                  >
+                    <ListItemText primary={item.label} />
+                    {item.path === '/unplanned' && unplannedCount > 0 && (
+                      <Badge color="error" badgeContent={unplannedCount} max={99} />
+                    )}
+                  </ListItemButton>
+                ))}
+              </List>
+            </Drawer>
           </>
         )}
 
         <Typography
-          variant="h6"
+          variant="h2"
           sx={{
-            fontWeight: 700,
             cursor: 'pointer',
             whiteSpace: 'nowrap',
-            fontSize: { xs: '1rem', md: '1.25rem' },
+            color: '#ffffff',
           }}
           onClick={() => navigate('/')}
         >
@@ -163,6 +173,7 @@ export function NavBar() {
               variant="scrollable"
               scrollButtons="auto"
               TabIndicatorProps={{ style: { backgroundColor: '#ffffff' } }}
+              sx={{ '& .MuiTab-root': { minHeight: 44 } }}
             >
               {items.map((item) => (
                 <Tab
@@ -189,15 +200,18 @@ export function NavBar() {
         </Box>
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
-          <Typography variant="body2" sx={{ display: { xs: 'none', sm: 'block' } }}>
+          <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: 1 }}>
+            <Typography variant="body1" sx={{ color: '#ffffff' }}>
             {user.full_name}
-          </Typography>
+            </Typography>
+            <Chip size="small" label={roleLabel(user.role)} color="info" />
+          </Box>
           <Tooltip title="Account">
             <IconButton
               onClick={(event: MouseEvent<HTMLElement>) => setAnchorEl(event.currentTarget)}
               size="small"
             >
-              <Avatar sx={{ bgcolor: 'secondary.main', width: 36, height: 36 }}>
+              <Avatar sx={{ bgcolor: 'primary.main', width: 36, height: 36 }}>
                 {initials(user.full_name)}
               </Avatar>
             </IconButton>

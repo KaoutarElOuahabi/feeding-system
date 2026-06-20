@@ -60,14 +60,28 @@ def read_lt10(filepath):
     df.columns = ["storage_bin", "storage_type", "material_code",
                 "quantity", "uom", "hu", "batch"]
 
+    def _clean_sap_code(value, hu_width=None):
+        if pd.isna(value):
+            return ""
+        text_value = str(value).strip()
+        if text_value.lower() == "nan":
+            return ""
+        if text_value.endswith(".0"):
+            maybe_int = text_value[:-2]
+            if maybe_int.isdigit():
+                text_value = maybe_int
+        if hu_width is not None and text_value.isdigit() and len(text_value) < hu_width:
+            text_value = text_value.zfill(hu_width)
+        return text_value
+
     # Clean
-    df["material_code"] = df["material_code"].astype(str).str.strip()
+    df["material_code"] = df["material_code"].apply(_clean_sap_code)
     df["storage_type"]  = df["storage_type"].astype(str).str.strip()
     df["storage_bin"]   = df["storage_bin"].astype(str).str.strip()
     # pandas keeps NaN through astype(str), so fill blanks first — hu is NOT NULL
     # in the DB and rows without a Storage Unit must collapse into the hu='' bucket.
-    df["hu"]            = df["hu"].fillna("").astype(str).str.strip().replace("nan", "")
-    df["batch"]         = df["batch"].fillna("").astype(str).str.strip().replace("nan", "")
+    df["hu"]            = df["hu"].apply(lambda x: _clean_sap_code(x, hu_width=10))
+    df["batch"]         = df["batch"].apply(_clean_sap_code)
     df["uom"]           = df["uom"].fillna("PC").astype(str).str.strip()
     df["quantity"]      = pd.to_numeric(df["quantity"], errors="coerce").fillna(0)
 

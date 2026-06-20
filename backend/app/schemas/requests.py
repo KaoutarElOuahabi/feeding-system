@@ -25,12 +25,19 @@ class RequestCreate(BaseModel):
     lines: list[RequestLineCreate] = Field(..., min_length=1)
 
 
+class ReturnRequestCreate(BaseModel):
+    qty_to_return: float = Field(..., gt=0)
+    cause: str = Field(..., min_length=1, max_length=80)
+    note: str | None = None
+
+
 class RequestLineRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     request_id: int
     material_code: str
+    uom: str | None = None
     quantity: float
     qty_fed: float  # how much the warehouse has scanned/fed so far
     status: RequestLineStatus
@@ -54,6 +61,8 @@ class RequestRead(BaseModel):
     unplanned_status: UnplannedStatus | None = None
     approved_at: datetime | None = None
     rejected_reason: str | None = None
+    is_return: bool = False
+    source_request_line_id: int | None = None
     created_at: datetime
     lines: list[RequestLineRead]
 

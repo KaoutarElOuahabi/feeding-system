@@ -94,6 +94,9 @@ export interface DailyPlanItem {
   qty_weekly_total: number; // sum of all planned days Mon–Sat this week
   qty_weekly_used: number; // this week's non-cancelled requested quantity
   qty_weekly_remaining: number; // max(weekly_total - weekly_used, 0)
+  already_requested_this_week: number;
+  weekly_planned: number;
+  weekly_remaining: number;
   qty_in_stock: number; // summed across all storage locations (0 if none)
 }
 
@@ -110,6 +113,13 @@ export interface PartMaterialPlan {
   qty_weekly_remaining: number;
   frozen?: boolean; // Stock Control: blocked by admin
   cap_qty?: number | null; // Stock Control: weekly max when capped
+}
+
+export interface PartMaterialStock {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  qty_in_wip: number; // WIP/in-hand subset (storage_bin 325*)
 }
 
 // ---- Stock Control (admin) ----
@@ -156,6 +166,7 @@ export interface RequestLine {
   id: number;
   request_id: number;
   material_code: string;
+  uom: string | null;
   quantity: number;
   qty_fed: number; // how much the warehouse has scanned/fed so far
   status: RequestLineStatus;
@@ -178,6 +189,8 @@ export interface ProductionRequest {
   unplanned_status: UnplannedStatus | null; // procurement gate (unplanned only)
   approved_at: string | null;
   rejected_reason: string | null;
+  is_return: boolean;
+  source_request_line_id: number | null;
   created_at: string;
   lines: RequestLine[];
 }
@@ -194,6 +207,12 @@ export interface RequestCreate {
   lines: RequestLineCreate[];
 }
 
+export interface ReturnRequestCreate {
+  qty_to_return: number;
+  cause: string;
+  note?: string | null;
+}
+
 // ---- Warehouse ----
 
 export interface WarehouseQueueItem {
@@ -201,12 +220,15 @@ export interface WarehouseQueueItem {
   request_id: number;
   production_line_id: number;
   production_line: string;
+  part_number_id: number | null;
   part_number: string | null;
   material_code: string;
   material_desc: string | null;
+  uom: string | null;
   qty_requested: number;
   qty_fed: number; // fed so far (sum of non-voided scans)
   qty_in_stock: number;
+  qty_in_wip: number; // WIP/in-hand subset (storage_bin 325*)
   // Plan context for this material+line+PN, to flag abnormal requests before feeding.
   qty_planned_today: number | null;
   qty_weekly_total: number | null;
@@ -220,6 +242,19 @@ export interface WarehouseQueueItem {
   unplanned_status: UnplannedStatus | null;
   approved_at: string | null;
   rejected_reason: string | null;
+  is_return: boolean;
+  source_request_line_id: number | null;
+  note: string | null;
+  actioned_by_name: string | null;
+  actioned_at: string | null;
+}
+
+export interface MaterialKpi {
+  stock_qty: number;
+  week_planned: number;
+  requested_today: number;
+  fed_this_week: number;
+  still_to_feed: number;
 }
 
 // Scan one HU box. Material/qty/bin are read from stock by HU on the backend.
@@ -227,6 +262,7 @@ export interface ScanRequest {
   hu: string;
   qty?: number | null; // optional partial; defaults to the whole box
   line_id?: number | null; // disambiguate when the material is open on several lines
+  part_number_id?: number | null;
 }
 
 export interface ScanResult {
@@ -241,6 +277,10 @@ export interface ScanResult {
   status: RequestLineStatus;
   over_fed_capped: boolean; // true when the scan was capped to avoid over-feeding
   qty_left_in_box: number; // excess not fed, still in the box
+  capped: boolean;
+  capped_from?: number;
+  capped_to?: number;
+  cap_message?: string;
 }
 
 // Feed a manually-entered box (HU + qty) into a request line — for old/leftover
@@ -416,6 +456,70 @@ export interface ImportLogRow {
   imported_at: string;
 }
 
+export interface StockManageRow {
+  id: number;
+  hu: string;
+  material_code: string;
+  description: string | null;
+  storage_bin: string | null;
+  storage_type: string | null;
+  batch: string;
+  quantity: number;
+  last_updated: string;
+}
+
+export interface StockManageList {
+  items: StockManageRow[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface StockManageCreate {
+  material_code: string;
+  hu: string;
+  storage_bin?: string | null;
+  storage_type?: string | null;
+  batch?: string;
+  quantity: number;
+}
+
+export interface StockManageUpdate {
+  quantity: number;
+  storage_bin?: string | null;
+  batch?: string;
+}
+
+export interface PlanManageRow {
+  id: number;
+  plan_date: string;
+  line_id: number;
+  line_name: string;
+  part_number_id: number | null;
+  part_number: string | null;
+  material_code: string;
+  description: string | null;
+  qty_needed_today: number;
+}
+
+export interface PlanManageList {
+  week_start: string;
+  week_end: string;
+  items: PlanManageRow[];
+}
+
+export interface PlanManageCreate {
+  plan_date: string;
+  line_id: number;
+  part_number_id: number;
+  material_code: string;
+  qty_needed_today: number;
+}
+
+export interface PlanManageUpdate {
+  qty_needed_today: number;
+}
+
 // ---- Stock history (Stage E) ----
 
 // Per material, per week: starting − fed = remaining, vs the weekly plan.
@@ -441,6 +545,7 @@ export interface HistoryItem {
   request_id: number;
   material_code: string;
   material_desc: string | null;
+  uom: string | null;
   production_line: string;
   part_number: string | null;
   qty_requested: number;
@@ -455,4 +560,23 @@ export interface HistoryItem {
   result: 'ON_TIME' | 'LATE' | null;
   status: RequestLineStatus;
   is_planned: boolean; // false = unplanned request (shown with an "Unplanned" badge)
+}
+
+// Unplanned (Plan B) request item for procurement approval queue.
+export interface UnplannedApprovalLine {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  quantity: number;
+}
+
+export interface UnplannedApprovalItem {
+  request_id: number;
+  requested_by_name: string;
+  requested_by_personnel_id: string;
+  production_line: string;
+  part_number: string | null;
+  reason: string | null;
+  lines: UnplannedApprovalLine[];
+  created_at: string;
 }

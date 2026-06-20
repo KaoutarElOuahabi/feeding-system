@@ -4,7 +4,6 @@ import { Navigate, useNavigate } from 'react-router-dom';
 import { isAxiosError } from 'axios';
 import {
   Alert,
-  Avatar,
   Box,
   Button,
   CircularProgress,
@@ -48,24 +47,28 @@ export function Login() {
   return (
     <Container
       maxWidth="xs"
-      sx={{ display: 'flex', minHeight: '100vh', alignItems: 'center', px: { xs: 2, sm: 3 }, py: { xs: 2, sm: 4 } }}
+      sx={{
+        display: 'flex',
+        minHeight: '100vh',
+        alignItems: 'center',
+        justifyContent: 'center',
+        px: 2,
+        py: 3,
+      }}
     >
-      <Paper elevation={3} sx={{ p: { xs: 3, sm: 4 }, width: '100%' }}>
-        <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', mb: 2 }}>
-          <Avatar sx={{ bgcolor: 'primary.main', mb: 1 }}>
-            <LockOutlinedIcon />
-          </Avatar>
-          <Typography variant="h5" fontWeight={700}>
+      <Paper sx={{ width: '100%', maxWidth: 400, overflow: 'hidden' }}>
+        <Box sx={{ height: 8, bgcolor: 'primary.main' }} />
+        <Box sx={{ p: 3 }}>
+          <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', mb: 2 }}>
+            <LockOutlinedIcon color="primary" />
+            <Typography variant="h1" sx={{ mt: 1 }}>
             Feeding System
-          </Typography>
-          <Typography variant="body2" color="text.secondary">
-            Sign in to continue
-          </Typography>
-        </Box>
+            </Typography>
+          </Box>
 
-        <Box component="form" onSubmit={onSubmit} noValidate>
+          <Box component="form" onSubmit={onSubmit} noValidate>
           {error && (
-            <Alert severity="error" sx={{ mb: 2 }}>
+            <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>
               {error}
             </Alert>
           )}
@@ -87,16 +90,17 @@ export function Login() {
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
-          <Button
-            type="submit"
-            variant="contained"
-            fullWidth
-            size="large"
-            sx={{ mt: 2 }}
-            disabled={submitting || personnelId.trim() === '' || password === ''}
-          >
-            {submitting ? <CircularProgress size={24} color="inherit" /> : 'Sign in'}
-          </Button>
+            <Button
+              type="submit"
+              variant="contained"
+              fullWidth
+              size="large"
+              sx={{ mt: 2 }}
+              disabled={submitting || personnelId.trim() === '' || password === ''}
+            >
+              {submitting ? <CircularProgress size={24} color="inherit" /> : 'Login'}
+            </Button>
+          </Box>
         </Box>
       </Paper>
     </Container>

@@ -24,7 +24,7 @@ import {
 } from '@mui/material';
 import type { ChipProps } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
-import AcUnitIcon from '@mui/icons-material/AcUnit';
+import BlockIcon from '@mui/icons-material/Block';
 import LockOpenIcon from '@mui/icons-material/LockOpen';
 
 import { apiClient } from '../api/client';
@@ -75,14 +75,14 @@ export function ControlList() {
     onSuccess: (row) => {
       setToast({
         msg: row.frozen
-          ? `${row.material_code} frozen — blocked from team leaders.`
-          : `${row.material_code} unfrozen — requestable again.`,
+          ? `${row.material_code} restricted — blocked for team leaders.`
+          : `${row.material_code} released — requestable again.`,
         severity: 'success',
       });
       queryClient.invalidateQueries({ queryKey: ['control-materials'] });
     },
     onError: (error) =>
-      setToast({ msg: apiErrorMessage(error, 'Failed to update freeze.'), severity: 'error' }),
+      setToast({ msg: apiErrorMessage(error, 'Failed to update restriction.'), severity: 'error' }),
   });
 
   const rows = useMemo(() => {
@@ -110,13 +110,13 @@ export function ControlList() {
   return (
     <Stack spacing={3}>
       <Box>
-        <Typography variant="h5" gutterBottom>
-          Control / Freeze List
+        <Typography variant="h1" gutterBottom>
+          Control / Restriction List
         </Typography>
         <Typography color="text.secondary">
           Materials at, near, or over their weekly plan. An over-plan material stays requestable but
-          is flagged here (the consumption KPI). Freeze to block it from team leaders entirely;
-          unfreeze to release it.
+          is flagged here (the consumption KPI). Restrict to block it from team leaders entirely;
+          release to make it requestable again.
         </Typography>
       </Box>
 
@@ -138,8 +138,8 @@ export function ControlList() {
           <Chip
             color="primary"
             variant="outlined"
-            icon={<AcUnitIcon />}
-            label={`${counts.frozen} frozen`}
+            icon={<BlockIcon />}
+            label={`${counts.frozen} restricted`}
           />
           <TextField
             placeholder="Search material, part number, line…"
@@ -242,15 +242,15 @@ export function ControlList() {
                             <Chip
                               size="small"
                               color="primary"
-                              icon={<AcUnitIcon />}
-                              label="Frozen"
+                              icon={<BlockIcon />}
+                              label="Restricted"
                             />
                           )}
                         </Stack>
                       </TableCell>
                       <TableCell align="right">
                         {row.frozen ? (
-                          <Tooltip title="Make requestable again">
+                          <Tooltip title="Release for requests">
                             <Button
                               size="small"
                               variant="outlined"
@@ -264,16 +264,16 @@ export function ControlList() {
                                 })
                               }
                             >
-                              Unfreeze
+                              Release
                             </Button>
                           </Tooltip>
                         ) : (
-                          <Tooltip title="Block from team leaders">
+                          <Tooltip title="Restrict for team leaders">
                             <Button
                               size="small"
                               variant="contained"
                               color="primary"
-                              startIcon={<AcUnitIcon />}
+                              startIcon={<BlockIcon />}
                               disabled={busy}
                               onClick={() =>
                                 freezeMutation.mutate({
@@ -283,7 +283,7 @@ export function ControlList() {
                                 })
                               }
                             >
-                              Freeze
+                              Restrict
                             </Button>
                           </Tooltip>
                         )}

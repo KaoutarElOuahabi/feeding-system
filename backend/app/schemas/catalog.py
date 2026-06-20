@@ -77,6 +77,15 @@ class PartMaterialPlanRead(BaseModel):
     cap_qty: float | None = None
 
 
+class PartMaterialStockRead(BaseModel):
+    """Read-only stock visibility for one PN material (team-leader info panel)."""
+
+    material_code: str
+    description: str | None
+    uom: str | None
+    qty_in_wip: float  # subset considered in-hand/WIP (storage_bin 325*)
+
+
 class DailyPlanItemRead(BaseModel):
     """One material planned today for a line, tracked against the weekly quantity.
 
@@ -94,4 +103,7 @@ class DailyPlanItemRead(BaseModel):
     qty_weekly_total: float  # sum of all planned days Mon–Sat this week
     qty_weekly_used: float  # summed across this week's non-cancelled request lines
     qty_weekly_remaining: float  # max(weekly_total - weekly_used, 0)
+    already_requested_this_week: float  # explicit alias of qty_weekly_used
+    weekly_planned: float  # explicit alias of qty_weekly_total
+    weekly_remaining: float  # explicit alias of qty_weekly_remaining
     qty_in_stock: float  # summed across all storage locations (0 if none)

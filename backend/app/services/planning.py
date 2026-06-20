@@ -15,7 +15,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.dates import plan_week_range, request_week_range, week_start
-from app.models.master_data import DailyPlan, Material, WeeklyAdjustment
+from app.models.master_data import DailyPlan, Material, PartNumber, WeeklyAdjustment
 from app.models.requests import Request, RequestLine, RequestLineStatus
 
 
@@ -50,11 +50,17 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
     plan_start, plan_end = plan_week_range(today)
     req_start, req_end = request_week_range(today)
     wk = week_start(today)
+    line_id = db.scalar(
+        select(PartNumber.production_line_id).where(PartNumber.id == part_number_id)
+    )
+    if line_id is None:
+        return {}
 
     planned_today = _sum_by_material(
         db,
         select(DailyPlan.material_code, func.sum(DailyPlan.qty_needed_today))
         .where(
+            DailyPlan.production_line_id == line_id,
             DailyPlan.part_number_id == part_number_id,
             DailyPlan.plan_date == today,
         )
@@ -64,6 +70,7 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
         db,
         select(DailyPlan.material_code, func.sum(DailyPlan.qty_needed_today))
         .where(
+            DailyPlan.production_line_id == line_id,
             DailyPlan.part_number_id == part_number_id,
             DailyPlan.plan_date >= plan_start,
             DailyPlan.plan_date < plan_end,
@@ -75,7 +82,9 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
         select(RequestLine.material_code, func.sum(RequestLine.quantity))
         .join(Request, Request.id == RequestLine.request_id)
         .where(
+            Request.production_line_id == line_id,
             Request.part_number_id == part_number_id,
+            Request.is_return.is_(False),
             Request.created_at >= req_start,
             Request.created_at < req_end,
             RequestLine.status != RequestLineStatus.CANCELLED,
@@ -87,7 +96,9 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
         select(RequestLine.material_code, func.sum(RequestLine.qty_fed))
         .join(Request, Request.id == RequestLine.request_id)
         .where(
+            Request.production_line_id == line_id,
             Request.part_number_id == part_number_id,
+            Request.is_return.is_(False),
             Request.created_at >= req_start,
             Request.created_at < req_end,
             RequestLine.status != RequestLineStatus.CANCELLED,

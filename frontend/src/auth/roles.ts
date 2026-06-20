@@ -31,10 +31,12 @@ export function homePathForRole(role: Role): string {
       return '/production/new';
     case 'logistics':
       return '/warehouse';
+    case 'procurement':
+      return '/unplanned-approvals';
     case 'admin':
       return '/admin/users';
     default:
-      // procurement / planner / manager have no dedicated screens in V1.
+      // planner / manager have no dedicated screens in V1.
       return '/';
   }
 }

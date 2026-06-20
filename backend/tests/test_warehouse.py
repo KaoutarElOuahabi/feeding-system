@@ -63,6 +63,40 @@ def test_queue_forbidden_for_team_leader(client, seed_users, catalog):
     assert r.status_code == 403
 
 
+def test_material_kpi_requires_auth(client):
+    r = client.get("/warehouse/material-kpi?material_code=M1&line_id=1")
+    assert r.status_code == 401
+
+
+def test_material_kpi_forbidden_for_team_leader(client, seed_users, catalog):
+    r = client.get(
+        f"/warehouse/material-kpi?material_code=M1&line_id={catalog['line_active_id']}",
+        headers=_auth(client, "5260"),
+    )
+    assert r.status_code == 403
+
+
+def test_material_kpi_returns_live_aggregates(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"], qty=4)
+    client.post(
+        "/warehouse/scan",
+        json={"hu": "HU-A01", "qty": 2},
+        headers=_auth(client, "9001"),
+    )
+
+    r = client.get(
+        f"/warehouse/material-kpi?material_code=M1&line_id={catalog['line_active_id']}",
+        headers=_auth(client, "9001"),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["stock_qty"] >= 0
+    assert body["week_planned"] > 0
+    assert body["requested_today"] >= 4.0
+    assert body["fed_this_week"] >= 2.0
+    assert body["still_to_feed"] == max(body["week_planned"] - body["fed_this_week"], 0.0)
+
+
 def test_queue_returns_sent_lines_with_stock(client, seed_users, catalog):
     _create_request_as_tl(client, catalog, ["M1", "M2"])
     r = client.get(
@@ -612,11 +646,12 @@ def test_feed_history_forbidden_for_team_leader(client, seed_users, catalog):
 
 
 # --- V1 Step 6: unplanned requests route to their own queue ------------------
-def _create_unplanned_request(client, catalog, material: str, qty: float = 1) -> int:
-    """POST a request on the catalog PN with NO plan today -> unplanned. Returns line id.
-
-    V1: unplanned requests are immediately feedable (no procurement approval) — they
-    land straight on the warehouse Unplanned queue.
+def _create_unplanned_request(client, catalog, material: str, qty: float = 1) -> tuple[int, int]:
+    """POST a request on the catalog PN with NO plan today -> unplanned.
+    
+    Returns (request_id, line_id). V2: unplanned requests are created with 
+    unplanned_status="PENDING", requiring procurement approval before they 
+    appear in the warehouse queue.
     """
     body = {
         "production_line_id": catalog["line_active_id"],
@@ -626,15 +661,19 @@ def _create_unplanned_request(client, catalog, material: str, qty: float = 1) ->
     r = client.post("/requests", json=body, headers=_auth(client, "5260"))
     assert r.status_code == 201, r.text
     assert r.json()["is_planned"] is False
-    return r.json()["lines"][0]["id"]
+    return r.json()["id"], r.json()["lines"][0]["id"]
 
 
 def test_queue_planned_filter_separates_unplanned(client, seed_users, catalog):
-    """planned=true hides unplanned lines; planned=false shows only them."""
+    """planned=true hides unplanned lines; planned=false shows only them (after approval)."""
     headers = _auth(client, "9001")
 
-    # Unplanned first (no plan exists yet for the PN).
-    unplanned_rl = _create_unplanned_request(client, catalog, "M1", qty=1)
+    # Unplanned first (no plan exists yet for the PN) — needs approval.
+    unplanned_req_id, unplanned_rl = _create_unplanned_request(client, catalog, "M1", qty=1)
+    
+    # Approve the unplanned request so it appears in queue
+    client.post(f"/warehouse/requests/{unplanned_req_id}/approve", headers=_auth(client, "1000"))
+
     # Then a planned request (adds a plan for the PN today -> is_planned true).
     planned = _create_request_as_tl(client, catalog, ["M2"], qty=1)
     planned_rl = planned["lines"][0]["id"]
@@ -659,7 +698,11 @@ def test_queue_planned_filter_separates_unplanned(client, seed_users, catalog):
 
 def test_history_flags_unplanned_request(client, seed_users, catalog):
     """An unplanned request carries is_planned=false through to the history view."""
-    unplanned_rl = _create_unplanned_request(client, catalog, "M1", qty=1)
+    unplanned_req_id, unplanned_rl = _create_unplanned_request(client, catalog, "M1", qty=1)
+    
+    # Approve the unplanned request before scanning
+    client.post(f"/warehouse/requests/{unplanned_req_id}/approve", headers=_auth(client, "1000"))
+    
     client.post("/warehouse/scan", json={"hu": "HU-A01", "qty": 1}, headers=_auth(client, "9001"))
 
     hist = client.get("/warehouse/history", headers=_auth(client, "9001")).json()

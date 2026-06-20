@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from openpyxl import Workbook
 from sqlalchemy import select
 
+from app.core.dates import plan_week_range
 from app.services.imports import read_plan, upsert_plan
 from tests.conftest import _TestingSession, access_token, plan_budget_day
 
@@ -185,11 +186,12 @@ def test_plan_import_summary_reports_week_scope(make_user, tmp_path):
 def test_part_numbers_are_flagged_planned_when_active_week_has_plan(client, seed_users, make_user, catalog):
     """A PN should be considered planned when the active week contains plan data."""
     make_user("8000", "admin")
+    plan_start, _ = plan_week_range(datetime.now(UTC).date())
     db = _TestingSession()
     try:
         db.add(
             DailyPlan(
-                plan_date=datetime.now(UTC).date() + timedelta(days=1),
+                plan_date=plan_start,
                 production_line_id=catalog["line_active_id"],
                 part_number_id=catalog["part_number_id"],
                 material_code="M1",

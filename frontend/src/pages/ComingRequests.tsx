@@ -1,17 +1,21 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
+  Badge,
   Box,
+  Button,
   Chip,
-  CircularProgress,
+  Divider,
+  Fade,
   FormControl,
+  IconButton,
   InputAdornment,
   InputLabel,
   MenuItem,
-  OutlinedInput,
   Paper,
+  Skeleton,
   Select,
   Stack,
   Table,
@@ -21,46 +25,54 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
   useMediaQuery,
   useTheme,
 } from '@mui/material';
 import type { SelectChangeEvent } from '@mui/material';
-import SearchIcon from '@mui/icons-material/Search';
+import {
+  Search as SearchIcon,
+  Timer as TimerIcon,
+  CheckCircle as CheckCircleIcon,
+  Warning as WarningIcon,
+  Error as ErrorIcon,
+  LocalShipping as LocalShippingIcon,
+  Schedule as ScheduleIcon,
+  Assessment as AssessmentIcon,
+  FilterList as FilterListIcon,
+  Clear as ClearIcon,
+} from '@mui/icons-material';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
-import type { ProductionLine, RequestLineStatus, WarehouseQueueItem } from '../api/types';
+import type {
+  MaterialKpi,
+  ProductionLine,
+  RequestLineStatus,
+  WarehouseQueueItem,
+} from '../api/types';
 
-// Refresh the data every few seconds (no Submit) — the TV board is always live.
+// Configuration
 const REFRESH_INTERVAL_MS = 5_000;
-// How long a request "should" take before it's late. Fixed to start (refine later).
-const LIMIT_MS = 2 * 60 * 60 * 1000; // 2 hours
-const WARN_MS = 30 * 60 * 1000; // under 30 min left -> orange
+const KPI_REFRESH_MS = 30_000;
+const LIMIT_MS = 2 * 60 * 60 * 1000;
+const WARN_MS = 30 * 60 * 1000;
 
 type BoardStatus = 'OPEN' | 'SENT' | 'IN_PROGRESS';
 
-const STATUS_FILTERS: { value: BoardStatus; label: string }[] = [
-  { value: 'OPEN', label: 'Open (all)' },
-  { value: 'SENT', label: 'Sent' },
-  { value: 'IN_PROGRESS', label: 'Preparing' },
+const STATUS_FILTERS: { value: BoardStatus; label: string; icon: React.ReactNode }[] = [
+  { value: 'OPEN', label: 'All Requests', icon: <FilterListIcon fontSize="small" /> },
+  { value: 'SENT', label: 'Sent', icon: <LocalShippingIcon fontSize="small" /> },
+  { value: 'IN_PROGRESS', label: 'In Progress', icon: <ScheduleIcon fontSize="small" /> },
 ];
 
-const STATUS_LABEL: Record<RequestLineStatus, string> = {
-  SENT: 'Sent',
-  IN_PROGRESS: 'Preparing',
-  DONE: 'Done',
-  CANCELLED: 'Cancelled',
+const STATUS_LABEL: Record<RequestLineStatus, { label: string; color: 'info' | 'success' | 'default' | 'warning' }> = {
+  SENT: { label: 'Sent', color: 'info' },
+  IN_PROGRESS: { label: 'In Progress', color: 'warning' },
+  DONE: { label: 'Done', color: 'success' },
+  CANCELLED: { label: 'Cancelled', color: 'default' },
 };
-
-function deadlineMs(requestedAtIso: string): number {
-  // Backend stores naive UTC; treat the string as UTC so the clock is correct.
-  const normalized =
-    requestedAtIso.endsWith('Z') || requestedAtIso.includes('+')
-      ? requestedAtIso
-      : `${requestedAtIso}Z`;
-  return new Date(normalized).getTime() + LIMIT_MS;
-}
 
 function formatClock(iso: string): string {
   const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
@@ -69,46 +81,201 @@ function formatClock(iso: string): string {
   return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
 }
 
-/** Remaining time as a compact string; "LATE …" when overdue. */
+function deadlineMs(requestedAtIso: string): number {
+  const normalized = requestedAtIso.endsWith('Z') || requestedAtIso.includes('+')
+    ? requestedAtIso
+    : `${requestedAtIso}Z`;
+  return new Date(normalized).getTime() + LIMIT_MS;
+}
+
 function formatRemaining(remainingMs: number): string {
   const overdue = remainingMs < 0;
   const totalSec = Math.floor(Math.abs(remainingMs) / 1000);
   const h = Math.floor(totalSec / 3600);
   const m = Math.floor((totalSec % 3600) / 60);
   const s = totalSec % 60;
-  const core =
-    h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s).padStart(2, '0')}s`;
-  return overdue ? `LATE ${core}` : core;
+  const core = h > 0 ? `${h}h ${String(m).padStart(2, '0')}m` : `${m}m ${String(s).padStart(2, '0')}s`;
+  return overdue ? `⏰ ${core}` : core;
 }
 
-function timerColor(remainingMs: number): 'success' | 'warning' | 'error' {
-  if (remainingMs <= 0) return 'error';
+function getTimerStatus(remainingMs: number): 'critical' | 'warning' | 'normal' {
+  if (remainingMs <= 0) return 'critical';
   if (remainingMs <= WARN_MS) return 'warning';
-  return 'success';
+  return 'normal';
 }
 
-function statusChipColor(status: RequestLineStatus): 'info' | 'warning' {
-  return status === 'IN_PROGRESS' ? 'warning' : 'info';
+function formatQty(qty: number, uom: string | null): string {
+  return `${qty} ${uom ?? 'pc'}`;
+}
+
+function StatusChip({ status }: { status: RequestLineStatus }) {
+  const config = STATUS_LABEL[status];
+  return (
+    <Chip
+      label={config.label}
+      color={config.color}
+      size="small"
+      sx={{
+        fontWeight: 600,
+        height: 28,
+        '& .MuiChip-label': { px: 1.5 },
+      }}
+    />
+  );
+}
+
+function TimerDisplay({ remaining, planned }: { remaining: number; planned: boolean }) {
+  if (!planned) return null;
+  
+  const status = getTimerStatus(remaining);
+  const colors = {
+    critical: { bg: '#FEE2E2', text: '#991B1B', border: '#FCA5A5' },
+    warning: { bg: '#FEF3C7', text: '#92400E', border: '#FCD34D' },
+    normal: { bg: '#D1FAE5', text: '#065F46', border: '#6EE7B7' },
+  };
+  
+  const color = colors[status];
+  const icon = status === 'critical' ? <ErrorIcon sx={{ fontSize: 18 }} /> :
+               status === 'warning' ? <WarningIcon sx={{ fontSize: 18 }} /> :
+               <TimerIcon sx={{ fontSize: 18 }} />;
+
+  return (
+    <Box
+      sx={{
+        display: 'inline-flex',
+        alignItems: 'center',
+        gap: 1,
+        px: 1.5,
+        py: 0.5,
+        borderRadius: 2,
+        bgcolor: color.bg,
+        color: color.text,
+        border: `1px solid ${color.border}`,
+        minWidth: 110,
+        justifyContent: 'center',
+      }}
+    >
+      {icon}
+      <Typography
+        sx={{
+          fontFamily: 'monospace',
+          fontSize: '0.875rem',
+          fontWeight: 700,
+          letterSpacing: '0.5px',
+        }}
+      >
+        {formatRemaining(remaining)}
+      </Typography>
+    </Box>
+  );
+}
+
+function KpiDisplay({ item }: { item: WarehouseQueueItem }) {
+  const kpiQuery = useQuery({
+    queryKey: ['material-kpi', item.material_code, item.production_line_id],
+    queryFn: async () => {
+      const { data } = await apiClient.get<MaterialKpi>('/warehouse/material-kpi', {
+        params: { material_code: item.material_code, line_id: item.production_line_id },
+      });
+      return data;
+    },
+    staleTime: KPI_REFRESH_MS,
+    refetchInterval: KPI_REFRESH_MS,
+    refetchIntervalInBackground: true,
+  });
+
+  const kpi = kpiQuery.data;
+  const stock = kpi?.stock_qty;
+  const still = kpi?.still_to_feed;
+
+  const stockStatus = stock == null ? 'unknown' :
+                     stock === 0 ? 'empty' :
+                     stock < item.qty_requested ? 'low' : 'ok';
+
+  const statusColors = {
+    empty: { color: '#DC2626', bg: '#FEE2E2', label: 'Out of Stock' },
+    low: { color: '#D97706', bg: '#FEF3C7', label: 'Low Stock' },
+    ok: { color: '#059669', bg: '#D1FAE5', label: 'In Stock' },
+    unknown: { color: '#6B7280', bg: '#F3F4F6', label: '—' },
+  };
+
+  const currentStatus = statusColors[stockStatus];
+
+  return (
+    <Stack direction="row" spacing={3} alignItems="center" sx={{ flexWrap: 'wrap' }}>
+      <Box>
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, display: 'block' }}>
+          Requested
+        </Typography>
+        <Typography sx={{ fontWeight: 700, fontSize: '1.1rem' }}>
+          {formatQty(item.qty_requested, item.uom)}
+        </Typography>
+      </Box>
+      
+      <Divider orientation="vertical" flexItem />
+      
+      <Box>
+        <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, display: 'block' }}>
+          Available
+        </Typography>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+          <Badge
+            variant="dot"
+            color={stockStatus === 'ok' ? 'success' : stockStatus === 'low' ? 'warning' : 'error'}
+            sx={{ '& .MuiBadge-dot': { width: 8, height: 8 } }}
+          >
+            <Typography sx={{ fontWeight: 700, fontSize: '1.1rem' }}>
+              {stock == null ? '—' : formatQty(stock, item.uom)}
+            </Typography>
+          </Badge>
+          {stockStatus !== 'unknown' && stockStatus !== 'ok' && (
+            <Chip
+              label={currentStatus.label}
+              size="small"
+              sx={{
+                bgcolor: currentStatus.bg,
+                color: currentStatus.color,
+                fontWeight: 600,
+                height: 20,
+                fontSize: '0.65rem',
+              }}
+            />
+          )}
+        </Box>
+      </Box>
+      
+      {still != null && (
+        <>
+          <Divider orientation="vertical" flexItem />
+          <Box>
+            <Typography variant="caption" color="text.secondary" sx={{ fontWeight: 500, display: 'block' }}>
+              Still to Feed
+            </Typography>
+            <Typography sx={{ fontWeight: 700, fontSize: '1.1rem', color: still > 0 ? '#DC2626' : '#059669' }}>
+              {formatQty(still, item.uom)}
+            </Typography>
+          </Box>
+        </>
+      )}
+    </Stack>
+  );
 }
 
 interface ComingRequestsProps {
-  // true = the planned TV board (default); false = the Unplanned view.
   planned?: boolean;
 }
 
 export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const theme = useTheme();
-  // The planned board is the TV (always a table). The Unplanned view is used on the
-  // floor / phones, so it switches to cards on small screens.
-  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
-  const useCards = !planned && isMobile;
+  const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
   const [search, setSearch] = useState('');
   const [lineId, setLineId] = useState<number | ''>('');
   const [status, setStatus] = useState<BoardStatus>('OPEN');
+  const [showFilters, setShowFilters] = useState(!isMobile);
 
-  // A 1-second ticker so the countdowns move smoothly between data refreshes.
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000);
@@ -123,8 +290,6 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
     },
   });
 
-  // Always pull every open line (SENT + IN_PROGRESS); line/status/search filter live.
-  // `planned` splits the planned board from the separate Unplanned view server-side.
   const boardQuery = useQuery({
     queryKey: ['coming-requests', planned],
     queryFn: async () => {
@@ -134,7 +299,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
       return data;
     },
     refetchInterval: REFRESH_INTERVAL_MS,
-    refetchIntervalInBackground: true, // keep ticking even when the TV tab is in the back
+    refetchIntervalInBackground: true,
   });
 
   const allRows = useMemo(() => boardQuery.data ?? [], [boardQuery.data]);
@@ -150,15 +315,23 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
       }
       return true;
     });
-    // Most-urgent first by deadline (planned board); the Unplanned view has no timer
-    // so it's ordered by time sent (earliest first) — same sort works for both.
     return filtered
       .map((item) => ({ item, deadline: deadlineMs(item.requested_at) }))
       .sort((a, b) => a.deadline - b.deadline);
   }, [allRows, search, lineId, status]);
 
-  // Late count only applies to the timed planned board.
   const lateCount = planned ? rows.filter(({ deadline }) => deadline - now <= 0).length : 0;
+
+  const markDoneMutation = useMutation({
+    mutationFn: async (requestLineId: number) => {
+      const { data } = await apiClient.patch(`/warehouse/request-lines/${requestLineId}/done`);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['coming-requests'] });
+      queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
+    },
+  });
 
   function handleLineChange(event: SelectChangeEvent<number>) {
     const value = event.target.value;
@@ -166,176 +339,391 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   }
 
   function openScan(item: WarehouseQueueItem) {
-    // Open the existing scan-to-feed view, pre-loaded on this request's line.
-    navigate(
-      `/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`,
-    );
+    navigate(`/warehouse?line_id=${item.production_line_id}&status=OPEN&focus=${item.request_line_id}`);
   }
 
-  const emptyText =
-    allRows.length === 0
-      ? planned
-        ? 'No open requests — all caught up.'
-        : 'No unplanned requests.'
-      : 'No requests match the current filters.';
+  const emptyText = allRows.length === 0
+    ? planned ? 'No open requests — all caught up.' : 'No unplanned requests.'
+    : 'No requests match the current filters.';
+
+  const activeFilters = (lineId !== '' || search !== '') ? true : false;
 
   return (
-    <Stack spacing={2} sx={{ p: { xs: 1, md: 2 } }}>
-      <Box sx={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: 2 }}>
-        <Typography variant="h3" fontWeight={800} sx={{ fontSize: { xs: '1.6rem', md: '3rem' } }}>
-          {planned ? 'Coming Requests' : 'Unplanned Requests'}
-        </Typography>
-        <Stack direction="row" spacing={1.5} alignItems="center">
-          <Chip
-            label={`${rows.length} waiting`}
-            color="info"
-            sx={{ fontSize: { xs: '1rem', md: '1.4rem' }, fontWeight: 700, height: { xs: 32, md: 44 }, px: 1 }}
-          />
-          {planned && (
+    <Box sx={{ 
+      maxWidth: '100%', 
+      px: { xs: 1, sm: 2, md: 3 },
+      py: { xs: 1, sm: 2 },
+    }}>
+      {/* Header */}
+      <Box sx={{ 
+        display: 'flex', 
+        flexDirection: { xs: 'column', sm: 'row' },
+        alignItems: { xs: 'flex-start', sm: 'center' },
+        justifyContent: 'space-between',
+        gap: 2,
+        mb: 3,
+      }}>
+        <Box>
+          <Typography 
+            variant="h4" 
+            component="h1" 
+            sx={{ 
+              fontWeight: 700, 
+              letterSpacing: '-0.02em',
+              fontSize: { xs: '1.5rem', sm: '1.75rem', md: '2rem' },
+            }}
+          >
+            {planned ? '📋 Coming Requests' : '🔄 Unplanned Requests'}
+          </Typography>
+          <Typography variant="body2" color="text.secondary" sx={{ mt: 0.5 }}>
+            {new Date().toLocaleDateString('en-US', { 
+              weekday: 'short', 
+              year: 'numeric', 
+              month: 'short', 
+              day: 'numeric',
+              hour: '2-digit',
+              minute: '2-digit',
+            })} · {planned ? 'Planned Queue' : 'Unplanned Queue'}
+          </Typography>
+        </Box>
+        
+        <Stack direction="row" spacing={1.5} alignItems="center" sx={{ flexWrap: 'wrap', gap: 1 }}>
+          <Tooltip title="Total waiting requests">
             <Chip
-              label={`${lateCount} late`}
-              color={lateCount > 0 ? 'error' : 'default'}
-              sx={{ fontSize: { xs: '1rem', md: '1.4rem' }, fontWeight: 700, height: { xs: 32, md: 44 }, px: 1 }}
+              icon={<AssessmentIcon />}
+              label={`${rows.length} waiting`}
+              color="primary"
+              variant="filled"
+              sx={{ 
+                fontWeight: 600, 
+                height: 34,
+                '& .MuiChip-label': { px: 1.5 },
+              }}
             />
+          </Tooltip>
+          {planned && (
+            <Tooltip title="Late requests">
+              <Chip
+                icon={<ErrorIcon />}
+                label={`${lateCount} late`}
+                color={lateCount > 0 ? 'error' : 'default'}
+                variant={lateCount > 0 ? 'filled' : 'outlined'}
+                sx={{ 
+                  fontWeight: 600, 
+                  height: 34,
+                  '& .MuiChip-label': { px: 1.5 },
+                }}
+              />
+            </Tooltip>
           )}
+          <IconButton
+            onClick={() => setShowFilters(!showFilters)}
+            color={activeFilters ? 'primary' : 'default'}
+            sx={{ 
+              border: '1px solid',
+              borderColor: 'divider',
+              borderRadius: 2,
+            }}
+          >
+            <FilterListIcon />
+          </IconButton>
         </Stack>
       </Box>
 
-      {/* Live filters — no Submit; everything updates as you type/select. */}
-      <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }}>
-        <TextField
-          placeholder="Search material code or description…"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          autoComplete="off"
-          sx={{ flexGrow: 1, '& input': { fontSize: { xs: '1rem', md: '1.3rem' }, py: 1.5 } }}
-          InputProps={{
-            startAdornment: (
-              <InputAdornment position="start">
-                <SearchIcon fontSize="large" />
-              </InputAdornment>
-            ),
+      {/* Filters */}
+      <Fade in={showFilters}>
+        <Paper
+          elevation={0}
+          sx={{
+            p: 2,
+            mb: 3,
+            bgcolor: 'background.default',
+            border: '1px solid',
+            borderColor: 'divider',
+            borderRadius: 2,
           }}
-        />
-        <FormControl sx={{ minWidth: { xs: '100%', md: 220 } }}>
-          <InputLabel id="board-line-label" shrink>
-            Line
-          </InputLabel>
-          <Select<number>
-            labelId="board-line-label"
-            input={<OutlinedInput notched label="Line" />}
-            value={lineId === '' ? ('' as unknown as number) : lineId}
-            onChange={handleLineChange}
-            displayEmpty
-            renderValue={(value) =>
-              value === ('' as unknown as number) || value === undefined
-                ? 'All lines'
-                : (linesQuery.data?.find((l) => l.id === value)?.name ?? String(value))
-            }
-            sx={{ fontSize: { xs: '1rem', md: '1.2rem' } }}
-          >
-            <MenuItem value={'' as unknown as number}>All lines</MenuItem>
-            {linesQuery.data?.map((line) => (
-              <MenuItem key={line.id} value={line.id}>
-                {line.name}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-        <FormControl sx={{ minWidth: { xs: '100%', md: 200 } }}>
-          <InputLabel id="board-status-label">Status</InputLabel>
-          <Select<BoardStatus>
-            labelId="board-status-label"
-            label="Status"
-            value={status}
-            onChange={(e) => setStatus(e.target.value as BoardStatus)}
-            sx={{ fontSize: { xs: '1rem', md: '1.2rem' } }}
-          >
-            {STATUS_FILTERS.map((option) => (
-              <MenuItem key={option.value} value={option.value}>
-                {option.label}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-      </Stack>
+        >
+          <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
+            <TextField
+              placeholder="Search material code or description…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              autoComplete="off"
+              size="small"
+              sx={{ flexGrow: 1 }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" />
+                  </InputAdornment>
+                ),
+                endAdornment: search && (
+                  <InputAdornment position="end">
+                    <IconButton size="small" onClick={() => setSearch('')}>
+                      <ClearIcon fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ),
+              }}
+            />
+            
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 200 } }}>
+              <InputLabel id="board-line-label">Production Line</InputLabel>
+              <Select<number>
+                labelId="board-line-label"
+                label="Production Line"
+                value={lineId === '' ? ('' as unknown as number) : lineId}
+                onChange={handleLineChange}
+                displayEmpty
+                renderValue={(value) =>
+                  value === ('' as unknown as number) || value === undefined
+                    ? 'All Lines'
+                    : (linesQuery.data?.find((l) => l.id === value)?.name ?? String(value))
+                }
+              >
+                <MenuItem value={'' as unknown as number}>All Lines</MenuItem>
+                {linesQuery.data?.map((line) => (
+                  <MenuItem key={line.id} value={line.id}>
+                    {line.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
 
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 160 } }}>
+              <InputLabel id="board-status-label">Status</InputLabel>
+              <Select<BoardStatus>
+                labelId="board-status-label"
+                label="Status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as BoardStatus)}
+              >
+                {STATUS_FILTERS.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    <Stack direction="row" spacing={1} alignItems="center">
+                      {option.icon}
+                      <span>{option.label}</span>
+                    </Stack>
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+
+            {activeFilters && (
+              <Button
+                variant="text"
+                color="primary"
+                onClick={() => {
+                  setSearch('');
+                  setLineId('');
+                }}
+                startIcon={<ClearIcon />}
+                sx={{ alignSelf: 'center' }}
+              >
+                Clear Filters
+              </Button>
+            )}
+          </Stack>
+        </Paper>
+      </Fade>
+
+      {/* Content */}
       {boardQuery.isError && (
-        <Alert severity="error" sx={{ fontSize: '1.1rem' }}>
+        <Alert 
+          severity="error" 
+          onClose={() => void 0}
+          sx={{ mb: 2, borderRadius: 2 }}
+        >
           {apiErrorMessage(boardQuery.error, 'Failed to load the board.')}
         </Alert>
       )}
 
       {boardQuery.isLoading ? (
-        <Box sx={{ display: 'flex', justifyContent: 'center', py: 8 }}>
-          <CircularProgress />
-        </Box>
-      ) : rows.length === 0 ? (
-        <Paper>
-          <Box sx={{ py: 8, textAlign: 'center' }}>
-            <Typography variant="h5" color="text.secondary">
-              {emptyText}
-            </Typography>
-          </Box>
-        </Paper>
-      ) : useCards ? (
-        // Mobile card layout for the Unplanned view (floor / phones).
         <Stack spacing={1.5}>
-          {rows.map(({ item }) => (
-            <Paper key={item.request_line_id} sx={{ p: 2 }} onClick={() => openScan(item)}>
-              <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', gap: 1 }}>
-                <Box sx={{ minWidth: 0 }}>
-                  <Typography variant="subtitle1" fontWeight={700} noWrap>
-                    {item.material_code}
-                  </Typography>
-                  {item.material_desc && (
-                    <Typography variant="body2" color="text.secondary" noWrap>
-                      {item.material_desc}
-                    </Typography>
-                  )}
-                </Box>
-                <Chip
-                  label={STATUS_LABEL[item.status]}
-                  color={statusChipColor(item.status)}
-                  sx={{ fontWeight: 700 }}
-                />
-              </Box>
-              <Stack direction="row" spacing={2} sx={{ mt: 1, flexWrap: 'wrap' }}>
-                <Typography variant="body2">
-                  <strong>{item.production_line}</strong> · {item.part_number ?? '—'}
-                </Typography>
-                <Typography variant="body2">Qty {item.qty_requested}</Typography>
-              </Stack>
-              <Stack direction="row" spacing={2} sx={{ mt: 0.5, flexWrap: 'wrap' }}>
-                <Typography variant="caption" color="text.secondary">
-                  {item.requested_by_name} (ID {item.requested_by_personnel_id})
-                </Typography>
-                <Typography variant="caption" color="text.secondary">
-                  Sent {formatClock(item.requested_at)}
-                </Typography>
-              </Stack>
+          {[1, 2, 3, 4].map((i) => (
+            <Paper key={i} sx={{ p: 2 }}>
+              <Skeleton variant="rectangular" height={40} />
             </Paper>
           ))}
         </Stack>
+      ) : rows.length === 0 ? (
+        <Paper
+          sx={{
+            py: 8,
+            textAlign: 'center',
+            borderRadius: 2,
+            border: '2px dashed',
+            borderColor: 'divider',
+            bgcolor: 'background.default',
+          }}
+        >
+          <Typography variant="h6" color="text.secondary" gutterBottom>
+            {emptyText}
+          </Typography>
+          {allRows.length > 0 && activeFilters && (
+            <Button
+              variant="outlined"
+              onClick={() => {
+                setSearch('');
+                setLineId('');
+                setStatus('OPEN');
+              }}
+              sx={{ mt: 2 }}
+            >
+              Clear Filters
+            </Button>
+          )}
+        </Paper>
+      ) : isMobile ? (
+        // Mobile card view
+        <Stack spacing={2}>
+          {rows.map(({ item, deadline }) => {
+            const remaining = deadline - now;
+            const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
+            
+            return (
+              <Paper
+                key={item.request_line_id}
+                sx={{
+                  p: 2,
+                  borderRadius: 2,
+                  cursor: 'pointer',
+                  transition: 'all 0.2s',
+                  '&:hover': {
+                    bgcolor: 'action.hover',
+                    transform: 'translateY(-2px)',
+                    boxShadow: 2,
+                  },
+                }}
+                onClick={() => openScan(item)}
+              >
+                <Stack spacing={1.5}>
+                  <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
+                    <Box>
+                      <Typography variant="subtitle1" fontWeight={700}>
+                        {item.material_code}
+                      </Typography>
+                      {item.material_desc && (
+                        <Typography variant="body2" color="text.secondary">
+                          {item.material_desc}
+                        </Typography>
+                      )}
+                    </Box>
+                    <StatusChip status={item.status} />
+                  </Box>
+
+                  {planned && (
+                    <Box>
+                      <TimerDisplay remaining={remaining} planned={planned} />
+                    </Box>
+                  )}
+
+                  <KpiDisplay item={item} />
+
+                  <Box sx={{ 
+                    display: 'flex', 
+                    justifyContent: 'space-between', 
+                    alignItems: 'center',
+                    flexWrap: 'wrap',
+                    gap: 1,
+                  }}>
+                    <Box>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        Line
+                      </Typography>
+                      <Typography variant="body2" fontWeight={500}>
+                        {item.production_line}
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        Part #
+                      </Typography>
+                      <Typography variant="body2" fontWeight={500}>
+                        {item.part_number || '—'}
+                      </Typography>
+                    </Box>
+                    <Box>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        Time
+                      </Typography>
+                      <Typography variant="body2" fontWeight={500}>
+                        {formatClock(item.requested_at)}
+                      </Typography>
+                    </Box>
+                  </Box>
+
+                  <Box sx={{ 
+                    display: 'flex', 
+                    justifyContent: 'space-between', 
+                    alignItems: 'center',
+                    pt: 0.5,
+                  }}>
+                    <Typography variant="caption" color="text.secondary">
+                      {item.requested_by_name} (ID {item.requested_by_personnel_id})
+                    </Typography>
+                    {canMarkDone && (
+                      <Button
+                        size="small"
+                        variant="contained"
+                        color="success"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          markDoneMutation.mutate(item.request_line_id);
+                        }}
+                        disabled={markDoneMutation.isPending && markDoneMutation.variables === item.request_line_id}
+                        startIcon={<CheckCircleIcon />}
+                      >
+                        Done
+                      </Button>
+                    )}
+                  </Box>
+                </Stack>
+              </Paper>
+            );
+          })}
+        </Stack>
       ) : (
-        <Paper>
+        // Desktop table view
+        <Paper sx={{ borderRadius: 2, overflow: 'hidden', border: '1px solid', borderColor: 'divider' }}>
           <TableContainer>
-            <Table>
+            <Table sx={{ tableLayout: 'fixed' }}>
               <TableHead>
-                <TableRow sx={{ '& th': { fontSize: { xs: '0.95rem', md: '1.1rem' }, fontWeight: 700 } }}>
-                  {planned && <TableCell sx={{ width: 200 }}>Timer</TableCell>}
-                  <TableCell>Material</TableCell>
-                  <TableCell>Line / PN</TableCell>
-                  <TableCell align="right">Qty</TableCell>
-                  <TableCell>Requested By</TableCell>
-                  <TableCell>{planned ? 'At' : 'Sent'}</TableCell>
-                  <TableCell>Status</TableCell>
+                <TableRow sx={{ 
+                  bgcolor: 'background.default',
+                  '& th': { 
+                    fontWeight: 600, 
+                    color: 'text.secondary',
+                    fontSize: '0.75rem',
+                    textTransform: 'uppercase',
+                    letterSpacing: '0.5px',
+                    borderBottom: '2px solid',
+                    borderColor: 'divider',
+                    py: 1.5,
+                  },
+                }}>
+                  {planned && <TableCell sx={{ width: '12%' }}>Timer</TableCell>}
+                  <TableCell sx={{ width: '15%' }}>Material</TableCell>
+                  <TableCell sx={{ width: '10%' }}>Line</TableCell>
+                  <TableCell sx={{ width: '8%' }}>Part #</TableCell>
+                  <TableCell sx={{ width: '25%' }}>Inventory</TableCell>
+                  <TableCell sx={{ width: '10%' }}>Status</TableCell>
+                  <TableCell sx={{ width: '8%' }}>Time</TableCell>
+                  <TableCell sx={{ width: '12%', textAlign: 'right' }}>Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {rows.map(({ item, deadline }) => {
                   const remaining = deadline - now;
-                  const color = timerColor(remaining);
+                  const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
+                  const timerStatus = getTimerStatus(remaining);
+                  
+                  const rowColor = planned ? {
+                    critical: { bg: '#FEF2F2', hover: '#FEE2E2' },
+                    warning: { bg: '#FFFBEB', hover: '#FEF3C7' },
+                    normal: { bg: 'transparent', hover: 'action.hover' },
+                  }[timerStatus] : { bg: 'transparent', hover: 'action.hover' };
+
                   return (
                     <TableRow
                       key={item.request_line_id}
@@ -343,66 +731,81 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                       onClick={() => openScan(item)}
                       sx={{
                         cursor: 'pointer',
-                        '& td': { fontSize: { xs: '1rem', md: '1.25rem' }, py: { xs: 1, md: 1.75 } },
-                        ...(planned && color === 'error' && { bgcolor: 'error.light' }),
+                        bgcolor: rowColor.bg,
+                        '&:hover': { bgcolor: rowColor.hover },
+                        '& td': { 
+                          py: 1.5,
+                          borderBottom: '1px solid',
+                          borderColor: 'divider',
+                        },
                       }}
                     >
                       {planned && (
                         <TableCell>
-                          <Chip
-                            label={formatRemaining(remaining)}
-                            color={color}
-                            sx={{ fontSize: '1.3rem', fontWeight: 800, height: 48, px: 1.5 }}
-                          />
+                          <TimerDisplay remaining={remaining} planned={planned} />
                         </TableCell>
                       )}
                       <TableCell>
-                        <Typography sx={{ fontSize: { xs: '1.1rem', md: '1.3rem' }, fontWeight: 700 }}>
-                          {item.material_code}
-                        </Typography>
-                        {item.material_desc && (
-                          <Typography sx={{ fontSize: '1rem' }} color="text.secondary">
-                            {item.material_desc}
+                        <Box>
+                          <Typography sx={{ fontWeight: 700, fontSize: '0.95rem' }}>
+                            {item.material_code}
                           </Typography>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Typography sx={{ fontSize: { xs: '1rem', md: '1.2rem' } }}>
-                          {item.production_line}
-                        </Typography>
-                        <Typography sx={{ fontSize: '1rem' }} color="text.secondary">
-                          {item.part_number ?? '—'}
-                        </Typography>
-                      </TableCell>
-                      <TableCell align="right">
-                        <Typography sx={{ fontSize: { xs: '1.1rem', md: '1.35rem' }, fontWeight: 700 }}>
-                          {item.qty_requested}
-                        </Typography>
-                        {!planned && (
-                          <Box sx={{ mt: 0.5 }}>
-                            <Chip size="small" color="warning" variant="outlined" label="Unplanned" />
-                          </Box>
-                        )}
-                      </TableCell>
-                      <TableCell>
-                        <Typography sx={{ fontSize: { xs: '1rem', md: '1.15rem' } }}>
-                          {item.requested_by_name}
-                        </Typography>
-                        <Typography sx={{ fontSize: '0.95rem' }} color="text.secondary">
-                          ID {item.requested_by_personnel_id}
-                        </Typography>
-                      </TableCell>
-                      <TableCell>
-                        <Typography sx={{ fontSize: { xs: '1rem', md: '1.15rem' } }}>
-                          {formatClock(item.requested_at)}
-                        </Typography>
+                          {item.material_desc && (
+                            <Typography variant="caption" color="text.secondary" noWrap>
+                              {item.material_desc}
+                            </Typography>
+                          )}
+                        </Box>
                       </TableCell>
                       <TableCell>
                         <Chip
-                          label={STATUS_LABEL[item.status]}
-                          color={statusChipColor(item.status)}
-                          sx={{ fontSize: { xs: '0.95rem', md: '1.1rem' }, fontWeight: 700, height: 40 }}
+                          label={item.production_line}
+                          size="small"
+                          variant="outlined"
+                          sx={{ fontWeight: 500 }}
                         />
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="body2" fontFamily="monospace">
+                          {item.part_number || '—'}
+                        </Typography>
+                      </TableCell>
+                      <TableCell>
+                        <KpiDisplay item={item} />
+                      </TableCell>
+                      <TableCell>
+                        <StatusChip status={item.status} />
+                      </TableCell>
+                      <TableCell>
+                        <Typography variant="body2" color="text.secondary">
+                          {formatClock(item.requested_at)}
+                        </Typography>
+                      </TableCell>
+                      <TableCell align="right">
+                        {canMarkDone ? (
+                          <Button
+                            size="small"
+                            variant="contained"
+                            color="success"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              markDoneMutation.mutate(item.request_line_id);
+                            }}
+                            disabled={markDoneMutation.isPending && markDoneMutation.variables === item.request_line_id}
+                            startIcon={<CheckCircleIcon />}
+                            sx={{
+                              borderRadius: 2,
+                              textTransform: 'none',
+                              fontWeight: 600,
+                            }}
+                          >
+                            Done
+                          </Button>
+                        ) : (
+                          <Typography variant="caption" color="text.secondary">
+                            {item.status === 'DONE' ? '✓ Completed' : '—'}
+                          </Typography>
+                        )}
                       </TableCell>
                     </TableRow>
                   );
@@ -412,6 +815,6 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
           </TableContainer>
         </Paper>
       )}
-    </Stack>
+    </Box>
   );
 }
