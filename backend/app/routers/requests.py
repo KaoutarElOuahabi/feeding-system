@@ -7,7 +7,12 @@ from app.core.database import get_db
 from app.core.security import require_role
 from app.models.requests import RequestLineStatus
 from app.models.users import User
-from app.schemas.requests import RequestCreate, RequestLineRead, RequestRead
+from app.schemas.requests import (
+    RequestCreate,
+    RequestLineRead,
+    RequestRead,
+    ReturnRequestCreate,
+)
 from app.services import requests as request_service
 
 # Reuse a single dependency instance; it enforces the role AND yields the user.
@@ -50,3 +55,24 @@ def receive_request_line(
     db: Session = Depends(get_db),
 ) -> RequestLineRead:
     return request_service.receive_request_line(db, current_user, line_id)
+
+
+@router.post(
+    "/requests/{request_line_id}/return",
+    response_model=RequestRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_return_request(
+    request_line_id: int,
+    payload: ReturnRequestCreate,
+    current_user: User = Depends(require_team_leader),
+    db: Session = Depends(get_db),
+) -> RequestRead:
+    return request_service.create_return_request(
+        db,
+        request_line_id=request_line_id,
+        qty_to_return=payload.qty_to_return,
+        cause=payload.cause,
+        note=payload.note,
+        user_id=current_user.id,
+    )

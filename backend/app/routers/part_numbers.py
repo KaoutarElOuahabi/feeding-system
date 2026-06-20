@@ -3,15 +3,21 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import select
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dates import plan_week_range
 from app.core.security import get_current_user
 from app.models.master_data import Bom, DailyPlan, Material, PartNumber
+from app.models.stock import Stock
 from app.models.users import User
-from app.schemas.catalog import BomMaterialRead, PartMaterialPlanRead, PartNumberRead
+from app.schemas.catalog import (
+    BomMaterialRead,
+    PartMaterialPlanRead,
+    PartMaterialStockRead,
+    PartNumberRead,
+)
 from app.services import planning
 from app.services.scoping import assigned_line_ids
 
@@ -144,4 +150,61 @@ def list_part_number_materials(
             cap_qty=p.cap_qty,
         )
         for p in planning.part_material_plan(db, part_number_id)
+    ]
+
+
+@router.get(
+    "/part-numbers/{part_number_id}/materials-stock",
+    response_model=list[PartMaterialStockRead],
+)
+def list_part_number_materials_stock(
+    part_number_id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> list[PartMaterialStockRead]:
+    """Read-only stock visibility for team leaders before creating requests.
+
+    WIP "in hand" uses storage bins that start with ``325``.
+    """
+    part = db.get(PartNumber, part_number_id)
+    if part is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Part number not found")
+
+    if current_user.role != "team_leader":
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "This endpoint is available for team leaders only",
+        )
+    if part.production_line_id not in assigned_line_ids(db, current_user.id):
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN, "This part number is not on one of your lines"
+        )
+
+    rows = db.execute(
+        select(
+            Bom.material_code,
+            Material.description,
+            Material.uom,
+            func.coalesce(
+                func.sum(
+                    case((Stock.storage_bin.like("325%"), Stock.quantity), else_=0)
+                ),
+                0,
+            ).label("qty_in_wip"),
+        )
+        .outerjoin(Material, Material.material_code == Bom.material_code)
+        .outerjoin(Stock, Stock.material_code == Bom.material_code)
+        .where(Bom.part_number_id == part_number_id)
+        .group_by(Bom.material_code, Material.description, Material.uom)
+        .order_by(Bom.material_code)
+    ).all()
+
+    return [
+        PartMaterialStockRead(
+            material_code=row.material_code,
+            description=row.description,
+            uom=row.uom,
+            qty_in_wip=float(row.qty_in_wip or 0),
+        )
+        for row in rows
     ]

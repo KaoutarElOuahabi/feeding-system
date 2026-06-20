@@ -24,11 +24,13 @@ from app.routers import (
     imports,
     lines,
     materials,
+    plan_manage,
     part_numbers,
     procurement,
     requests,
     setup,
     stock,
+    stock_manage,
     stock_control,
     users,
     warehouse,
@@ -80,6 +82,8 @@ def create_app() -> FastAPI:
     app.include_router(control.router)
     app.include_router(imports.router)
     app.include_router(stock.router)
+    app.include_router(stock_manage.router)
+    app.include_router(plan_manage.router)
     app.include_router(stock_control.router)
 
     # Serve the built React SPA (frontend/dist) as static files at "/". The Vite

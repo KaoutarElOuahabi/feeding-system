@@ -13,11 +13,14 @@ from app.schemas.warehouse import (
     FeedHistoryRow,
     HistoryItem,
     ManualBoxRequest,
+    MaterialKpiRead,
+    ReturnRejectRequest,
     ScanEditRequest,
     ScanRecord,
     ScanRequest,
     ScanResult,
     StockBox,
+    UnplannedApprovalItem,
     UndoResult,
     WarehouseQueueItem,
 )
@@ -40,6 +43,33 @@ def get_queue(
     db: Session = Depends(get_db),
 ) -> list[WarehouseQueueItem]:
     return warehouse_service.get_queue(db, line_id, status, planned)
+
+
+@router.get("/material-kpi", response_model=MaterialKpiRead)
+def get_material_kpi(
+    material_code: str,
+    line_id: int,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> MaterialKpiRead:
+    return warehouse_service.get_material_kpi(db, material_code, line_id)
+
+
+@router.get("/returns", response_model=list[WarehouseQueueItem])
+def get_return_lines(
+    status: str = "PENDING",  # PENDING | HISTORY | ALL
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> list[WarehouseQueueItem]:
+    return warehouse_service.get_return_lines(db, status)
+
+
+@router.get("/requests/pending", response_model=list[UnplannedApprovalItem])
+def list_pending_unplanned_requests(
+    current_user: User = Depends(require_role("procurement", "admin")),
+    db: Session = Depends(get_db),
+) -> list[UnplannedApprovalItem]:
+    return warehouse_service.list_pending_unplanned_requests(db)
 
 
 @router.get("/history", response_model=list[HistoryItem])
@@ -77,7 +107,12 @@ def scan(
 ) -> ScanResult:
     """Scan one HU box — material/qty/bin are read from stock by HU."""
     return warehouse_service.scan_hu(
-        db, current_user, payload.hu, payload.qty, payload.line_id
+        db,
+        current_user,
+        payload.hu,
+        payload.qty,
+        payload.line_id,
+        payload.part_number_id,
     )
 
 
@@ -153,3 +188,53 @@ def edit_scan(
 ) -> ScanResult:
     """Correct a scan's quantity in place — adjusts stock by the delta, logs who/when."""
     return warehouse_service.edit_scan(db, current_user, scan_id, payload.qty)
+
+
+@router.post("/requests/{request_id}/approve")
+def approve_unplanned(
+    request_id: int,
+    current_user: User = Depends(require_role("procurement", "admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Approve an unplanned request (Plan B) for warehouse visibility.
+    
+    Procurement/admin only. Changes unplanned_status from PENDING to APPROVED.
+    """
+    return warehouse_service.approve_unplanned_request(db, current_user, request_id)
+
+
+@router.post("/requests/{request_id}/reject")
+def reject_unplanned(
+    request_id: int,
+    reason: str,
+    current_user: User = Depends(require_role("procurement", "admin")),
+    db: Session = Depends(get_db),
+) -> dict:
+    """Reject an unplanned request (Plan B) — warehouse will not see it.
+    
+    Procurement/admin only. Changes unplanned_status from PENDING to REJECTED.
+    """
+    return warehouse_service.reject_unplanned_request(
+        db, current_user, request_id, reason
+    )
+
+
+@router.post("/return-lines/{request_line_id}/confirm")
+def confirm_return_line(
+    request_line_id: int,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> dict:
+    return warehouse_service.confirm_return(db, request_line_id, current_user)
+
+
+@router.post("/return-lines/{request_line_id}/reject")
+def reject_return_line(
+    request_line_id: int,
+    payload: ReturnRejectRequest,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> dict:
+    return warehouse_service.reject_return(
+        db, request_line_id, payload.reason, current_user.id
+    )

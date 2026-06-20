@@ -88,9 +88,18 @@ class Request(Base):
     rejected_reason: Mapped[str | None] = mapped_column(String(40))
     # Procurement user who approved/rejected (audit).
     decided_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    # Return-flow flag: True when this request was created as a material return.
+    is_return: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
+    # The original fed line this return request points back to (nullable for normal requests).
+    source_request_line_id: Mapped[int | None] = mapped_column(
+        ForeignKey("request_lines.id")
+    )
 
     lines: Mapped[list["RequestLine"]] = relationship(
         back_populates="request",
+        foreign_keys="RequestLine.request_id",
         cascade="all, delete-orphan",
         order_by="RequestLine.id",
     )
@@ -125,7 +134,10 @@ class RequestLine(Base):
         DateTime, nullable=False, server_default=func.now()
     )
 
-    request: Mapped["Request"] = relationship(back_populates="lines")
+    request: Mapped["Request"] = relationship(
+        back_populates="lines",
+        foreign_keys=[request_id],
+    )
     scans: Mapped[list["Scan"]] = relationship(
         back_populates="request_line",
         cascade="all, delete-orphan",

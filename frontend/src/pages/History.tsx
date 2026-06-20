@@ -77,6 +77,10 @@ function formatDuration(seconds: number | null): string {
   return `${ss}s`;
 }
 
+function formatQty(qty: number, uom: string | null): string {
+  return `${qty} ${uom ?? 'pc'}`;
+}
+
 export function History() {
   const [day, setDay] = useState(() => todayLocalISO());
   const [lineId, setLineId] = useState<number | ''>('');
@@ -259,8 +263,8 @@ export function History() {
                         </Box>
                       )}
                     </TableCell>
-                    <TableCell align="right">{item.qty_requested}</TableCell>
-                    <TableCell align="right">{item.qty_fed}</TableCell>
+                    <TableCell align="right">{formatQty(item.qty_requested, item.uom)}</TableCell>
+                    <TableCell align="right">{formatQty(item.qty_fed, item.uom)}</TableCell>
                     <TableCell>
                       <Typography variant="body2">{item.requested_by_name}</Typography>
                       <Typography variant="caption" color="text.secondary">

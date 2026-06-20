@@ -13,6 +13,7 @@ import { ProductionNew } from './pages/ProductionNew';
 import { ProductionRequests } from './pages/ProductionRequests';
 import { StockControl } from './pages/StockControl';
 import { StockHistory } from './pages/StockHistory';
+import { UnplannedApprovals } from './pages/UnplannedApprovals';
 import { WarehousePrep } from './pages/WarehousePrep';
 
 export default function App() {
@@ -114,6 +115,14 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={['admin']}>
               <AdminUsers />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/unplanned-approvals"
+          element={
+            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
+              <UnplannedApprovals />
             </ProtectedRoute>
           }
         />

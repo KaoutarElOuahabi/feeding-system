@@ -15,6 +15,7 @@ from app.core.dates import plan_week_range, request_week_range, week_start
 from app.models.master_data import (
     Bom,
     DailyPlan,
+    Material,
     PartNumber,
     ProductionLine,
     WeeklyAdjustment,
@@ -26,7 +27,6 @@ from app.models.requests import (
 )
 from app.models.users import User
 from app.schemas.requests import RequestCreate, RequestLineCreate
-from app.services import planning
 
 # Tolerance so floating-point rounding never rejects an exactly-on-limit quantity.
 _QTY_EPSILON = 1e-9
@@ -120,53 +120,117 @@ def _enforce_weekly_limits(
 
 
 def _weekly_remaining_by_material(
-    db: Session, line_id: int, today: date
+    db: Session, line_id: int, part_number_id: int | None, today: date
 ) -> dict[str, float]:
-    """Per-material quantity still available this week for a line.
+    """Per-material quantity still available this week for one PN on one line.
 
-    remaining = max(this week's planned total (Mon–Sat) - this week's
-    non-cancelled requested quantity, 0). Materials not planned this week are
-    absent from the result (callers treat that as 0 remaining).
+    Scope is (line_id + part_number_id + material_code):
+      weekly_remaining = 0 if frozen
+                         else max(weekly_planned + manual_adjustment - weekly_used, 0)
+    where weekly_used excludes cancelled and return requests.
     """
     plan_start, plan_end = plan_week_range(today)
     req_start, req_end = request_week_range(today)
+    wk = week_start(today)
 
-    totals = dict(
-        db.execute(
-            select(DailyPlan.material_code, func.sum(DailyPlan.qty_needed_today))
-            .where(
-                DailyPlan.production_line_id == line_id,
-                DailyPlan.plan_date >= plan_start,
-                DailyPlan.plan_date < plan_end,
-            )
-            .group_by(DailyPlan.material_code)
-        ).all()
+    totals_stmt = select(DailyPlan.material_code, func.sum(DailyPlan.qty_needed_today)).where(
+        DailyPlan.production_line_id == line_id,
+        DailyPlan.plan_date >= plan_start,
+        DailyPlan.plan_date < plan_end,
     )
-    used = dict(
-        db.execute(
-            select(RequestLine.material_code, func.sum(RequestLine.quantity))
-            .join(Request, Request.id == RequestLine.request_id)
-            .where(
-                Request.production_line_id == line_id,
-                Request.created_at >= req_start,
-                Request.created_at < req_end,
-                RequestLine.status != RequestLineStatus.CANCELLED,
-            )
-            .group_by(RequestLine.material_code)
-        ).all()
+    if part_number_id is not None:
+        totals_stmt = totals_stmt.where(DailyPlan.part_number_id == part_number_id)
+    totals = dict(db.execute(totals_stmt.group_by(DailyPlan.material_code)).all())
+
+    used_stmt = (
+        select(RequestLine.material_code, func.sum(RequestLine.quantity))
+        .join(Request, Request.id == RequestLine.request_id)
+        .where(
+            Request.production_line_id == line_id,
+            Request.is_return.is_(False),
+            Request.created_at >= req_start,
+            Request.created_at < req_end,
+            RequestLine.status != RequestLineStatus.CANCELLED,
+        )
     )
+    if part_number_id is not None:
+        used_stmt = used_stmt.where(Request.part_number_id == part_number_id)
+    used = dict(db.execute(used_stmt.group_by(RequestLine.material_code)).all())
+
+    adjustments: dict[str, tuple[float, bool]] = {}
+    if part_number_id is not None:
+        adjustments = {
+            code: (float(adj or 0), bool(frozen))
+            for code, adj, frozen in db.execute(
+                select(
+                    WeeklyAdjustment.material_code,
+                    WeeklyAdjustment.manual_adjustment,
+                    WeeklyAdjustment.frozen,
+                ).where(
+                    WeeklyAdjustment.week_start == wk,
+                    WeeklyAdjustment.part_number_id == part_number_id,
+                )
+            ).all()
+        }
+
+    codes = set(totals) | set(adjustments)
     return {
-        code: max(float(total) - float(used.get(code, 0)), 0.0)
-        for code, total in totals.items()
+        code: (
+            0.0
+            if adjustments.get(code, (0.0, False))[1]
+            else max(
+                float(totals.get(code, 0))
+                + adjustments.get(code, (0.0, False))[0]
+                - float(used.get(code, 0)),
+                0.0,
+            )
+        )
+        for code in codes
     }
 
 
 def _load_request(db: Session, request_id: int) -> Request:
-    return db.scalar(
+    request = db.scalar(
         select(Request)
         .where(Request.id == request_id)
         .options(selectinload(Request.lines))
     )
+    return _attach_uom_to_request_lines(db, request)
+
+
+def _uom_by_material_code(db: Session, material_codes: set[str]) -> dict[str, str | None]:
+    if not material_codes:
+        return {}
+    return {
+        code: uom
+        for code, uom in db.execute(
+            select(Material.material_code, Material.uom).where(
+                Material.material_code.in_(material_codes)
+            )
+        ).all()
+    }
+
+
+def _attach_uom_to_request_lines(db: Session, request: Request | None) -> Request | None:
+    if request is None or not request.lines:
+        return request
+    uom_map = _uom_by_material_code(
+        db, {line.material_code for line in request.lines}
+    )
+    for line in request.lines:
+        setattr(line, "uom", uom_map.get(line.material_code))
+    return request
+
+
+def _attach_uom_to_line(db: Session, line: RequestLine) -> RequestLine:
+    setattr(
+        line,
+        "uom",
+        db.scalar(
+            select(Material.uom).where(Material.material_code == line.material_code)
+        ),
+    )
+    return line
 
 
 def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
@@ -227,7 +291,13 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
             # today's plan as long as the week still has quantity; blocked once its
             # weekly remaining hits 0 (frozen / not-planned-this-week) OR the
             # requested quantity would exceed what the week still allows.
-            remaining = planning.weekly_remaining_by_pn_material(db, part.id)
+            today = datetime.now(UTC).date()
+            remaining = _weekly_remaining_by_material(
+                db,
+                payload.production_line_id,
+                part.id,
+                today,
+            )
             _enforce_weekly_limits(remaining, payload.lines)
     else:
         # Current path: requests are gated by this week's remaining quantity,
@@ -237,7 +307,9 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         # what the week still allows. Materials not planned this week have no
         # remaining quantity and are rejected the same way.
         today = datetime.now(UTC).date()
-        remaining = _weekly_remaining_by_material(db, payload.production_line_id, today)
+        remaining = _weekly_remaining_by_material(
+            db, payload.production_line_id, None, today
+        )
         _enforce_weekly_limits(remaining, payload.lines)
 
     request = Request(
@@ -246,10 +318,10 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         requested_by=user.id,
         note=payload.note,
         is_planned=is_planned,
-        # V1: unplanned requests are NOT gated — they go straight to the warehouse's
-        # Unplanned queue as immediately feedable (no procurement approval step).
-        # ``is_planned`` still separates the planned board from the Unplanned view.
-        unplanned_status=None,
+        # V1: unplanned requests are gated through procurement approval.
+        # Set to PENDING; procurement approves (APPROVED) or rejects (REJECTED).
+        # Planned requests never carry unplanned_status (stays None).
+        unplanned_status="PENDING" if not is_planned else None,
     )
     for ln in payload.lines:
         request.lines.append(
@@ -259,6 +331,60 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
                 status=RequestLineStatus.SENT,
             )
         )
+
+    db.add(request)
+    db.commit()
+    return _load_request(db, request.id)
+
+
+def create_return_request(
+    db: Session,
+    request_line_id: int,
+    qty_to_return: float,
+    cause: str,
+    note: str | None,
+    user_id: int,
+) -> Request:
+    """Create a return request linked to an already-fed source request line."""
+    source_line = db.get(RequestLine, request_line_id)
+    if source_line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
+    if source_line.status not in (RequestLineStatus.IN_PROGRESS, RequestLineStatus.DONE):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "Returns can be created only for IN_PROGRESS or DONE lines",
+        )
+
+    fed_qty = float(source_line.qty_fed)
+    if qty_to_return > fed_qty + _QTY_EPSILON:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"qty_to_return ({qty_to_return:g}) cannot exceed qty_fed ({fed_qty:g})",
+        )
+
+    source_request = source_line.request
+    return_note = f"Return: {cause}"
+    if note and note.strip():
+        return_note = f"{return_note} - {note.strip()}"
+
+    request = Request(
+        production_line_id=source_request.production_line_id,
+        part_number_id=source_request.part_number_id,
+        requested_by=user_id,
+        note=return_note,
+        is_planned=source_request.is_planned,
+        unplanned_status=source_request.unplanned_status,
+        is_return=True,
+        source_request_line_id=source_line.id,
+    )
+    request.lines.append(
+        RequestLine(
+            material_code=source_line.material_code,
+            quantity=Decimal(str(qty_to_return)),
+            status=RequestLineStatus.SENT,
+            qty_fed=Decimal("0"),
+        )
+    )
 
     db.add(request)
     db.commit()
@@ -276,7 +402,19 @@ def get_user_requests(
     )
     if status_filter is not None:
         stmt = stmt.where(Request.lines.any(RequestLine.status == status_filter))
-    return list(db.scalars(stmt).all())
+    requests = list(db.scalars(stmt).all())
+    if not requests:
+        return requests
+    material_codes = {
+        line.material_code
+        for request in requests
+        for line in request.lines
+    }
+    uom_map = _uom_by_material_code(db, material_codes)
+    for request in requests:
+        for line in request.lines:
+            setattr(line, "uom", uom_map.get(line.material_code))
+    return requests
 
 
 def _get_owned_line(db: Session, user: User, line_id: int) -> RequestLine:
@@ -292,6 +430,11 @@ def _get_owned_line(db: Session, user: User, line_id: int) -> RequestLine:
 
 def cancel_request_line(db: Session, user: User, line_id: int) -> RequestLine:
     line = _get_owned_line(db, user, line_id)
+    if line.request.is_return:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "Return requests cannot be cancelled",
+        )
     if line.status != RequestLineStatus.SENT:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
@@ -300,7 +443,7 @@ def cancel_request_line(db: Session, user: User, line_id: int) -> RequestLine:
     line.status = RequestLineStatus.CANCELLED
     db.commit()
     db.refresh(line)
-    return line
+    return _attach_uom_to_line(db, line)
 
 
 def receive_request_line(db: Session, user: User, line_id: int) -> RequestLine:
@@ -319,4 +462,4 @@ def receive_request_line(db: Session, user: User, line_id: int) -> RequestLine:
     line.received_at = _utcnow_naive()
     db.commit()
     db.refresh(line)
-    return line
+    return _attach_uom_to_line(db, line)

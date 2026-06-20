@@ -41,12 +41,31 @@ ZERO_OUT_MISSING = True
 
 
 def load_lt10(path, sheet):
-    # dtype=str on the material column prevents scientific-notation corruption
-    df = pd.read_excel(path, sheet_name=sheet, dtype={COLS["material_code"]: str})
+    # dtype=str on SAP code columns prevents numeric coercion corruption.
+    dtype_map = {COLS["material_code"]: str}
+    if "hu" in COLS:
+        dtype_map[COLS["hu"]] = str
+    if "batch" in COLS:
+        dtype_map[COLS["batch"]] = str
+    df = pd.read_excel(path, sheet_name=sheet, dtype=dtype_map)
     df = df.rename(columns={v: k for k, v in COLS.items()})
     df = df[list(COLS.keys())].copy()
 
-    df["material_code"] = df["material_code"].astype(str).str.strip()
+    def _clean_sap_code(value, hu_width=None):
+        if pd.isna(value):
+            return ""
+        text_value = str(value).strip()
+        if text_value.lower() == "nan":
+            return ""
+        if text_value.endswith(".0"):
+            maybe_int = text_value[:-2]
+            if maybe_int.isdigit():
+                text_value = maybe_int
+        if hu_width is not None and text_value.isdigit() and len(text_value) < hu_width:
+            text_value = text_value.zfill(hu_width)
+        return text_value
+
+    df["material_code"] = df["material_code"].apply(_clean_sap_code)
     df["storage_type"]  = df["storage_type"].astype(str).str.strip()
     df["storage_bin"]   = df["storage_bin"].astype(str).str.strip()
     df["quantity"]      = pd.to_numeric(df["quantity"], errors="coerce").fillna(0)

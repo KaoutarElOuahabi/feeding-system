@@ -7,10 +7,7 @@ import {
   Checkbox,
   Chip,
   CircularProgress,
-  Dialog,
-  DialogActions,
-  DialogContent,
-  DialogTitle,
+  Drawer,
   FormControl,
   InputLabel,
   ListItemText,
@@ -29,6 +26,8 @@ import {
   TableRow,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import CheckIcon from '@mui/icons-material/Check';
@@ -61,6 +60,8 @@ function formatDate(iso: string): string {
 }
 
 export function AdminUsers() {
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const { user: me } = useAuth();
   const queryClient = useQueryClient();
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
@@ -382,21 +383,31 @@ export function AdminUsers() {
         </>
       )}
 
-      {/* Create account dialog */}
-      <Dialog open={createOpen} onClose={() => setCreateOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>Create account</DialogTitle>
-        <DialogContent>
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={createOpen}
+        onClose={() => setCreateOpen(false)}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Create account
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
           <TextField
             label="Full name"
             fullWidth
-            margin="normal"
             value={cName}
             onChange={(e) => setCName(e.target.value)}
           />
           <TextField
             label="Personnel ID"
             fullWidth
-            margin="normal"
             value={cPersonnel}
             onChange={(e) => setCPersonnel(e.target.value)}
           />
@@ -404,7 +415,6 @@ export function AdminUsers() {
             label="Password"
             type="password"
             fullWidth
-            margin="normal"
             value={cPassword}
             onChange={(e) => setCPassword(e.target.value)}
             error={cPassword !== '' && cPassword.length < 8}
@@ -414,7 +424,6 @@ export function AdminUsers() {
             label="Role"
             select
             fullWidth
-            margin="normal"
             value={cRole}
             onChange={(e) => setCRole(e.target.value as Role)}
           >
@@ -425,19 +434,33 @@ export function AdminUsers() {
               </MenuItem>
             ))}
           </TextField>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setCreateOpen(false)}>Cancel</Button>
-          <Button variant="contained" disabled={!createValid} onClick={() => createMutation.mutate()}>
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button onClick={() => setCreateOpen(false)} sx={{ width: { xs: '50%', sm: 'auto' } }}>
+            Cancel
+          </Button>
+          <Button variant="contained" disabled={!createValid} onClick={() => createMutation.mutate()} sx={{ width: { xs: '50%', sm: 'auto' } }}>
             Create
           </Button>
-        </DialogActions>
-      </Dialog>
+        </Stack>
+      </Drawer>
 
-      {/* Assign-lines dialog */}
-      <Dialog open={linesTarget !== null} onClose={() => setLinesTarget(null)} fullWidth maxWidth="xs">
-        <DialogTitle>Assign lines — {linesTarget?.full_name}</DialogTitle>
-        <DialogContent>
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={linesTarget !== null}
+        onClose={() => setLinesTarget(null)}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Assign lines — {linesTarget?.full_name}
+        </Typography>
+        <Stack spacing={1}>
           <FormControl fullWidth sx={{ mt: 1 }}>
             <InputLabel id="lines-label">Production lines</InputLabel>
             <Select<number[]>
@@ -461,20 +484,23 @@ export function AdminUsers() {
               ))}
             </Select>
           </FormControl>
-        </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setLinesTarget(null)}>Cancel</Button>
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button onClick={() => setLinesTarget(null)} sx={{ width: { xs: '50%', sm: 'auto' } }}>
+            Cancel
+          </Button>
           <Button
             variant="contained"
             disabled={linesMutation.isPending}
             onClick={() =>
               linesTarget && linesMutation.mutate({ id: linesTarget.id, line_ids: selectedLineIds })
             }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
           >
             Save
           </Button>
-        </DialogActions>
-      </Dialog>
+        </Stack>
+      </Drawer>
 
       <Snackbar
         open={toast !== null}

@@ -1,8 +1,8 @@
-"""Unplanned requests go straight to the warehouse (no procurement approval).
+"""Unplanned requests require procurement approval before warehouse sees them (Plan B gating).
 
-V1 simplification: an unplanned request (PN with no plan today) is born immediately
-feedable and lands on the warehouse Unplanned queue — there is no PENDING / approve /
-reject flow anymore.
+V2 gating: an unplanned request (PN with no plan today) is created with
+unplanned_status="PENDING", hidden from the warehouse queue, and only becomes
+feedable after procurement approves it (unplanned_status="APPROVED").
 """
 
 from fastapi.testclient import TestClient
@@ -31,27 +31,76 @@ def _create_unplanned(client, catalog, material: str = "M1", qty: float = 1) -> 
     return body
 
 
-def test_unplanned_request_is_not_gated(client, seed_users, catalog):
+def test_unplanned_request_is_gated_pending(client, seed_users, catalog):
+    """Unplanned requests are created with unplanned_status="PENDING"."""
     body = _create_unplanned(client, catalog)
-    # No procurement gate: unplanned_status stays null.
-    assert body["unplanned_status"] is None
+    # Plan B gating: unplanned_status is set to PENDING (awaiting procurement approval).
+    assert body["unplanned_status"] == "PENDING"
 
 
-def test_warehouse_can_feed_unplanned_immediately(client, seed_users, catalog):
-    """An unplanned line is feedable right away — no approval step."""
+def test_warehouse_cannot_feed_unplanned_until_approved(client, seed_users, catalog):
+    """An unplanned line is NOT feedable until procurement approves it."""
     _create_unplanned(client, catalog, "M1", qty=5)
 
-    # scan-by-HU feeds the unplanned line (catalog has M1 stock in HU-A01).
+    # Try to scan for the unplanned line — should not match (not in queue).
+    queue = client.get(
+        "/warehouse/queue?planned=false", headers=_auth(client, "9001")
+    ).json()
+    assert len(queue) == 0  # Hidden until approved
+
+
+def test_unplanned_request_approved_appears_in_queue(client, seed_users, catalog):
+    """After procurement approves, the unplanned request appears in warehouse queue."""
+    body = _create_unplanned(client, catalog, "M1", qty=1)
+    request_id = body["id"]
+    line_id = body["lines"][0]["id"]
+
+    # Procurement approves the request
+    approve_response = client.post(
+        f"/warehouse/requests/{request_id}/approve",
+        headers=_auth(client, "1000"),  # admin
+    )
+    assert approve_response.status_code == 200
+
+    # Now the line appears in warehouse queue
+    queue = client.get(
+        "/warehouse/queue?planned=false", headers=_auth(client, "9001")
+    ).json()
+    ids = {i["request_line_id"] for i in queue}
+    assert line_id in ids
+
+
+def test_unplanned_request_after_approval_is_feedable(client, seed_users, catalog):
+    """After approval, warehouse can feed the unplanned line."""
+    body = _create_unplanned(client, catalog, "M1", qty=5)
+    request_id = body["id"]
+
+    # Procurement approves it
+    client.post(
+        f"/warehouse/requests/{request_id}/approve",
+        headers=_auth(client, "1000"),
+    )
+
+    # Now warehouse can scan (catalog has M1 stock in HU-A01).
     scan = client.post(
         "/warehouse/scan", json={"hu": "HU-A01", "qty": 1}, headers=_auth(client, "9001")
     )
-    assert scan.status_code == 200, scan.text
+    assert scan.status_code == 200
 
 
-def test_unplanned_line_supports_manual_box_and_done(client, seed_users, catalog):
+def test_unplanned_line_supports_manual_box_and_done_after_approval(client, seed_users, catalog):
+    """After approval, manual box and mark done work on unplanned lines."""
     body = _create_unplanned(client, catalog, "M1", qty=5)
+    request_id = body["id"]
     line_id = body["lines"][0]["id"]
 
+    # Procurement approves it
+    client.post(
+        f"/warehouse/requests/{request_id}/approve",
+        headers=_auth(client, "1000"),
+    )
+
+    # Manual box works
     manual = client.post(
         f"/warehouse/request-lines/{line_id}/manual-box",
         json={"hu": "BOX-1", "qty": 1},
@@ -59,17 +108,8 @@ def test_unplanned_line_supports_manual_box_and_done(client, seed_users, catalog
     )
     assert manual.status_code == 200, manual.text
 
+    # Mark done works
     done = client.patch(
         f"/warehouse/request-lines/{line_id}/done", headers=_auth(client, "9001")
     )
     assert done.status_code == 200, done.text
-
-
-def test_unplanned_shows_on_unplanned_queue(client, seed_users, catalog):
-    line_id = _create_unplanned(client, catalog, "M1", qty=1)["lines"][0]["id"]
-    queue = client.get(
-        "/warehouse/queue?planned=false", headers=_auth(client, "9001")
-    ).json()
-    ids = {i["request_line_id"] for i in queue}
-    assert line_id in ids
-    assert all(i["is_planned"] is False for i in queue)

@@ -14,12 +14,15 @@ class WarehouseQueueItem(BaseModel):
     request_id: int
     production_line_id: int
     production_line: str
+    part_number_id: int | None = None
     part_number: str | None
     material_code: str
     material_desc: str | None
+    uom: str | None = None
     qty_requested: float
     qty_fed: float
     qty_in_stock: float
+    qty_in_wip: float = 0.0
     # Plan context for this material on this line/PN, so the warehouse can spot an
     # abnormal request (e.g. 100,000 against a weekly plan of 9,000) before feeding.
     # Null when the request isn't tied to a part number with a plan.
@@ -39,6 +42,42 @@ class WarehouseQueueItem(BaseModel):
     unplanned_status: str | None = None
     approved_at: datetime | None = None
     rejected_reason: str | None = None
+    # Return flow metadata.
+    is_return: bool = False
+    source_request_line_id: int | None = None
+    note: str | None = None
+    actioned_by_name: str | None = None
+    actioned_at: datetime | None = None
+
+
+class ReturnRejectRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=200)
+
+
+class MaterialKpiRead(BaseModel):
+    stock_qty: float
+    week_planned: float
+    requested_today: float
+    fed_this_week: float
+    still_to_feed: float
+
+
+class UnplannedApprovalLine(BaseModel):
+    material_code: str
+    description: str | None
+    uom: str | None
+    quantity: float
+
+
+class UnplannedApprovalItem(BaseModel):
+    request_id: int
+    requested_by_name: str
+    requested_by_personnel_id: str
+    production_line: str
+    part_number: str | None
+    reason: str | None
+    lines: list[UnplannedApprovalLine]
+    created_at: datetime
 
 
 class ScanRequest(BaseModel):
@@ -49,6 +88,9 @@ class ScanRequest(BaseModel):
     qty: float | None = Field(default=None, gt=0)
     # Optional production-line filter when the same material is open on several lines.
     line_id: int | None = None
+    # Optional part-number filter when the same material is open on one line for
+    # several PNs.
+    part_number_id: int | None = None
 
 
 class ManualBoxRequest(BaseModel):
@@ -78,6 +120,11 @@ class ScanResult(BaseModel):
     # qty_left_in_box is the excess that was NOT fed and stays in the box.
     over_fed_capped: bool = False
     qty_left_in_box: float = 0.0
+    # UI-friendly cap metadata for the warehouse operator.
+    capped: bool = False
+    capped_from: float | None = None
+    capped_to: float | None = None
+    cap_message: str | None = None
 
 
 class StockBox(BaseModel):
@@ -136,6 +183,7 @@ class HistoryItem(BaseModel):
     request_id: int
     material_code: str
     material_desc: str | None
+    uom: str | None = None
     production_line: str
     part_number: str | None
     qty_requested: float
