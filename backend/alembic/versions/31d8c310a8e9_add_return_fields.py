@@ -24,10 +24,9 @@ def upgrade() -> None:
     existing_columns = {col['name'] for col in inspector.get_columns('requests')}
 
     if 'is_return' not in existing_columns:
-        bool_default = sa.text('0') if bind.dialect.name == 'sqlite' else sa.false()
         op.add_column(
             'requests',
-            sa.Column('is_return', sa.Boolean(), server_default=bool_default, nullable=False),
+            sa.Column('is_return', sa.Boolean(), server_default=sa.text('false'), nullable=False),
         )
 
     if 'source_request_line_id' not in existing_columns:
