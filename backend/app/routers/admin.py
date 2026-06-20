@@ -7,15 +7,18 @@ Minimal for Stage A. The full admin UI (Stage D) and the procurement role
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, select
+from sqlalchemy import delete, func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dates import week_start
-from app.core.security import hash_password, require_role
+from app.core.security import hash_password, require_role, verify_password
 from app.models.master_data import PartNumber, ProductionLine, WeeklyAdjustment
 from app.models.users import User, UserLine, UserStatus
 from app.schemas.admin import (
+    AdminUserDeleteConfirm,
+    AdminPasswordReset,
     AdminUserCreate,
     AdminUserRead,
     AdminUserUpdate,
@@ -59,6 +62,7 @@ def _to_admin_user(user: User, lines: list[ProductionLine], now: datetime) -> Ad
         role=user.role,
         status=user.status,
         is_active=user.is_active,
+        must_change_password=user.must_change_password,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
         last_seen_at=user.last_seen_at,
@@ -88,8 +92,15 @@ def list_users(db: Session = Depends(get_db)) -> list[AdminUserRead]:
 @router.post("/users", response_model=AdminUserRead, status_code=status.HTTP_201_CREATED)
 def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> AdminUserRead:
     """Create an account directly — active immediately, no approval step."""
+    personnel_id = payload.personnel_id.strip()
+    full_name = " ".join(payload.full_name.split())
+    if not personnel_id:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Personnel ID cannot be empty")
+    if not full_name:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Full name cannot be empty")
+
     existing = db.scalar(
-        select(User).where(User.personnel_id == payload.personnel_id)
+        select(User).where(func.lower(User.personnel_id) == personnel_id.lower())
     )
     if existing is not None:
         raise HTTPException(
@@ -97,11 +108,12 @@ def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> Admi
             "An account with this personnel ID already exists",
         )
     user = User(
-        personnel_id=payload.personnel_id,
-        full_name=payload.full_name,
+        personnel_id=personnel_id,
+        full_name=full_name,
         password_hash=hash_password(payload.password),
         role=payload.role,
         status=UserStatus.ACTIVE,
+        must_change_password=True,
     )
     db.add(user)
     db.commit()
@@ -133,7 +145,26 @@ def update_user(
             )
 
     if payload.full_name is not None:
-        user.full_name = payload.full_name
+        full_name = " ".join(payload.full_name.split())
+        if not full_name:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Full name cannot be empty")
+        user.full_name = full_name
+    if payload.personnel_id is not None:
+        personnel_id = payload.personnel_id.strip()
+        if not personnel_id:
+            raise HTTPException(status.HTTP_400_BAD_REQUEST, "Personnel ID cannot be empty")
+        existing = db.scalar(
+            select(User).where(
+                func.lower(User.personnel_id) == personnel_id.lower(),
+                User.id != user.id,
+            )
+        )
+        if existing is not None:
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "An account with this personnel ID already exists",
+            )
+        user.personnel_id = personnel_id
     if payload.role is not None:
         user.role = payload.role
     if payload.status is not None:
@@ -144,6 +175,68 @@ def update_user(
     db.refresh(user)
     lines_map = _lines_by_user(db)
     return _to_admin_user(user, lines_map.get(user.id, []), datetime.now(UTC).replace(tzinfo=None))
+
+
+@router.post("/users/{user_id}/reset-password", response_model=AdminUserRead)
+def reset_user_password(
+    user_id: int,
+    payload: AdminPasswordReset,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserRead:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if user_id == current_user.id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Use Change Password for your own account.",
+        )
+
+    user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = True
+    user.last_seen_at = None
+    user.session_started_at = None
+    db.commit()
+    db.refresh(user)
+    lines_map = _lines_by_user(db)
+    return _to_admin_user(user, lines_map.get(user.id, []), datetime.now(UTC).replace(tzinfo=None))
+
+
+@router.post("/users/{user_id}/delete", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(
+    user_id: int,
+    payload: AdminUserDeleteConfirm,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> None:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if user_id == current_user.id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "You cannot delete your own account.",
+        )
+
+    if not verify_password(payload.admin_password, current_user.password_hash):
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Admin password is incorrect")
+    if payload.confirm_personnel_id.strip().lower() != user.personnel_id.lower():
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Confirmation personnel ID does not match the target user.",
+        )
+
+    db.execute(delete(UserLine).where(UserLine.user_id == user_id))
+    db.delete(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            "User cannot be deleted because it is referenced by existing records. Deactivate it instead.",
+        ) from exc
 
 
 @router.get("/users/{user_id}/lines", response_model=list[ProductionLineRead])

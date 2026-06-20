@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -40,7 +40,22 @@ def signup(request: Request) -> None:
 @limiter.limit(settings.login_rate_limit)
 def login(request: Request, payload: LoginRequest, db: Session = Depends(get_db)) -> Token:
     # `request` is required by slowapi's rate limiter.
-    user = db.scalar(select(User).where(User.personnel_id == payload.personnel_id))
+    identifier = " ".join(payload.personnel_id.split())
+    identifier_lc = identifier.lower()
+    candidates = list(
+        db.scalars(
+            select(User).where(
+                or_(
+                    func.lower(User.personnel_id) == identifier_lc,
+                    func.lower(User.full_name) == identifier_lc,
+                )
+            )
+        ).all()
+    )
+    user = next((u for u in candidates if u.personnel_id.lower() == identifier_lc), None)
+    if user is None and len(candidates) == 1:
+        user = candidates[0]
+
     # A single generic message for unknown user / wrong password avoids leaking
     # which part was wrong. Account-state messages below are only reachable once
     # the password is correct, so they don't reveal that an ID exists.

@@ -38,7 +38,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import { useAuth } from '../auth/AuthContext';
-import { ALL_ROLES, roleLabel } from '../auth/roles';
+import { ASSIGNABLE_ROLES, roleLabel } from '../auth/roles';
 import type {
   AdminUser,
   AdminUserUpdate,
@@ -88,6 +88,16 @@ export function AdminUsers() {
   // Assign-lines dialog state.
   const [linesTarget, setLinesTarget] = useState<AdminUser | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<number[]>([]);
+  const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
+  const [editName, setEditName] = useState('');
+  const [editPersonnel, setEditPersonnel] = useState('');
+  const [editRole, setEditRole] = useState<Role>('team_leader');
+  const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirm, setResetConfirm] = useState('');
+  const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null);
+  const [deletePassword, setDeletePassword] = useState('');
+  const [deleteConfirmId, setDeleteConfirmId] = useState('');
 
   const usersQuery = useQuery({
     queryKey: ['admin-users'],
@@ -158,6 +168,42 @@ export function AdminUsers() {
       setToast({ msg: apiErrorMessage(error, 'Failed to update lines.'), severity: 'error' }),
   });
 
+  const resetPasswordMutation = useMutation({
+    mutationFn: async (vars: { id: number; new_password: string }) => {
+      const { data } = await apiClient.post<AdminUser>(`/admin/users/${vars.id}/reset-password`, {
+        new_password: vars.new_password,
+      });
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Password reset. User must change it on next login.', severity: 'success' });
+      setResetTarget(null);
+      setResetPassword('');
+      setResetConfirm('');
+      invalidate();
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to reset password.'), severity: 'error' }),
+  });
+
+  const deleteUserMutation = useMutation({
+    mutationFn: async (vars: { id: number; admin_password: string; confirm_personnel_id: string }) => {
+      await apiClient.post(`/admin/users/${vars.id}/delete`, {
+        admin_password: vars.admin_password,
+        confirm_personnel_id: vars.confirm_personnel_id,
+      });
+    },
+    onSuccess: () => {
+      setToast({ msg: 'User deleted.', severity: 'success' });
+      setDeleteTarget(null);
+      setDeletePassword('');
+      setDeleteConfirmId('');
+      invalidate();
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to delete user.'), severity: 'error' }),
+  });
+
   const allUsers = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
   const pending = useMemo(() => allUsers.filter((u) => u.status === 'pending'), [allUsers]);
   const others = useMemo(() => allUsers.filter((u) => u.status !== 'pending'), [allUsers]);
@@ -165,6 +211,13 @@ export function AdminUsers() {
   function openLines(user: AdminUser) {
     setLinesTarget(user);
     setSelectedLineIds(user.lines.map((l) => l.id));
+  }
+
+  function openEdit(user: AdminUser) {
+    setEditTarget(user);
+    setEditName(user.full_name);
+    setEditPersonnel(user.personnel_id);
+    setEditRole(user.role);
   }
 
   function handleLinesChange(event: SelectChangeEvent<number[]>) {
@@ -301,24 +354,7 @@ export function AdminUsers() {
                           </Typography>
                         </TableCell>
                         <TableCell>
-                          <Select<Role>
-                            size="small"
-                            value={u.role}
-                            disabled={isSelf || updateMutation.isPending}
-                            onChange={(e) =>
-                              updateMutation.mutate({
-                                id: u.id,
-                                patch: { role: e.target.value as Role },
-                              })
-                            }
-                            sx={{ minWidth: 150 }}
-                          >
-                            {ALL_ROLES.map((r) => (
-                              <MenuItem key={r} value={r}>
-                                {roleLabel(r)}
-                              </MenuItem>
-                            ))}
-                          </Select>
+                          <Chip size="small" label={roleLabel(u.role)} variant="outlined" />
                         </TableCell>
                         <TableCell>
                           <Chip
@@ -401,6 +437,33 @@ export function AdminUsers() {
                                 Edit lines
                               </Button>
                             )}
+                            <Button
+                              size="small"
+                              variant="outlined"
+                              onClick={() => openEdit(u)}
+                            >
+                              Edit profile
+                            </Button>
+                            {!isSelf && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="warning"
+                                onClick={() => setResetTarget(u)}
+                              >
+                                Reset password
+                              </Button>
+                            )}
+                            {!isSelf && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="error"
+                                onClick={() => setDeleteTarget(u)}
+                              >
+                                Delete
+                              </Button>
+                            )}
                           </Stack>
                         </TableCell>
                       </TableRow>
@@ -458,7 +521,7 @@ export function AdminUsers() {
             onChange={(e) => setCRole(e.target.value as Role)}
           >
             {/* Admin can create any role directly, including admin. */}
-            {ALL_ROLES.map((r) => (
+            {ASSIGNABLE_ROLES.map((r) => (
               <MenuItem key={r} value={r}>
                 {roleLabel(r)}
               </MenuItem>
@@ -471,6 +534,242 @@ export function AdminUsers() {
           </Button>
           <Button variant="contained" disabled={!createValid} onClick={() => createMutation.mutate()} sx={{ width: { xs: '50%', sm: 'auto' } }}>
             Create
+          </Button>
+        </Stack>
+      </Drawer>
+
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={editTarget !== null}
+        onClose={() => {
+          setEditTarget(null);
+          setEditName('');
+          setEditPersonnel('');
+          setEditRole('team_leader');
+        }}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Edit profile — {editTarget?.full_name}
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
+          <TextField
+            label="Full name"
+            fullWidth
+            value={editName}
+            onChange={(e) => setEditName(e.target.value)}
+          />
+          <TextField
+            label="Personnel ID"
+            fullWidth
+            value={editPersonnel}
+            onChange={(e) => setEditPersonnel(e.target.value)}
+          />
+          <TextField
+            label="Role"
+            select
+            fullWidth
+            value={editRole}
+            onChange={(e) => setEditRole(e.target.value as Role)}
+            disabled={editTarget?.id === me?.id}
+            helperText={editTarget?.id === me?.id ? 'Your own admin role cannot be changed here.' : undefined}
+          >
+            {ASSIGNABLE_ROLES.map((r) => (
+              <MenuItem key={r} value={r}>
+                {roleLabel(r)}
+              </MenuItem>
+            ))}
+          </TextField>
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button
+            onClick={() => {
+              setEditTarget(null);
+              setEditName('');
+              setEditPersonnel('');
+              setEditRole('team_leader');
+            }}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            disabled={
+              updateMutation.isPending ||
+              editTarget === null ||
+              editName.trim() === '' ||
+              editPersonnel.trim() === ''
+            }
+            onClick={() =>
+              editTarget &&
+              updateMutation.mutate({
+                id: editTarget.id,
+                patch: {
+                  full_name: editName,
+                  personnel_id: editPersonnel,
+                  role: editRole,
+                },
+              })
+            }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Save
+          </Button>
+        </Stack>
+      </Drawer>
+
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={resetTarget !== null}
+        onClose={() => {
+          setResetTarget(null);
+          setResetPassword('');
+          setResetConfirm('');
+        }}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Reset password — {resetTarget?.full_name}
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
+          <Typography variant="body2" color="text.secondary">
+            Set a temporary password. User will be forced to change it after next login.
+          </Typography>
+          <TextField
+            label="Temporary password"
+            type="password"
+            fullWidth
+            value={resetPassword}
+            onChange={(e) => setResetPassword(e.target.value)}
+            error={resetPassword !== '' && resetPassword.length < 8}
+            helperText="At least 8 characters"
+          />
+          <TextField
+            label="Confirm temporary password"
+            type="password"
+            fullWidth
+            value={resetConfirm}
+            onChange={(e) => setResetConfirm(e.target.value)}
+            error={resetConfirm !== '' && resetConfirm !== resetPassword}
+          />
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button
+            onClick={() => {
+              setResetTarget(null);
+              setResetPassword('');
+              setResetConfirm('');
+            }}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="warning"
+            disabled={
+              resetPasswordMutation.isPending ||
+              resetPassword.length < 8 ||
+              resetConfirm !== resetPassword ||
+              resetTarget === null
+            }
+            onClick={() =>
+              resetTarget &&
+              resetPasswordMutation.mutate({ id: resetTarget.id, new_password: resetPassword })
+            }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Reset
+          </Button>
+        </Stack>
+      </Drawer>
+
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={deleteTarget !== null}
+        onClose={() => {
+          setDeleteTarget(null);
+          setDeletePassword('');
+          setDeleteConfirmId('');
+        }}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Delete user — {deleteTarget?.full_name}
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
+          <Typography variant="body2" color="text.secondary">
+            This action is permanent. Type the user's Personnel ID and your admin password to confirm.
+          </Typography>
+          <TextField
+            label="Confirm Personnel ID"
+            fullWidth
+            value={deleteConfirmId}
+            onChange={(e) => setDeleteConfirmId(e.target.value)}
+            error={
+              deleteTarget !== null &&
+              deleteConfirmId !== '' &&
+              deleteConfirmId.trim().toLowerCase() !== deleteTarget.personnel_id.toLowerCase()
+            }
+          />
+          <TextField
+            label="Your admin password"
+            type="password"
+            fullWidth
+            value={deletePassword}
+            onChange={(e) => setDeletePassword(e.target.value)}
+          />
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button
+            onClick={() => {
+              setDeleteTarget(null);
+              setDeletePassword('');
+              setDeleteConfirmId('');
+            }}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="error"
+            disabled={
+              deleteUserMutation.isPending ||
+              deleteTarget === null ||
+              deletePassword.trim() === '' ||
+              deleteConfirmId.trim().toLowerCase() !== deleteTarget?.personnel_id.toLowerCase()
+            }
+            onClick={() =>
+              deleteTarget &&
+              deleteUserMutation.mutate({
+                id: deleteTarget.id,
+                admin_password: deletePassword,
+                confirm_personnel_id: deleteConfirmId,
+              })
+            }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Delete
           </Button>
         </Stack>
       </Drawer>

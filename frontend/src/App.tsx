@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
 import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AdminUsers } from './pages/AdminUsers';
+import { ChangePassword } from './pages/ChangePassword';
 import { ComingRequests } from './pages/ComingRequests';
 import { ControlList } from './pages/ControlList';
 import { History } from './pages/History';
@@ -20,6 +21,14 @@ export default function App() {
   return (
     <Routes>
       <Route path="/login" element={<Login />} />
+      <Route
+        path="/change-password"
+        element={
+          <ProtectedRoute>
+            <ChangePassword />
+          </ProtectedRoute>
+        }
+      />
 
       <Route element={<AppLayout />}>
         <Route

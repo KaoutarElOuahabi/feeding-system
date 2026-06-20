@@ -15,6 +15,7 @@ export interface User {
   role: Role;
   status: UserStatus;
   is_active: boolean;
+  must_change_password: boolean;
   created_at: string;
 }
 
@@ -43,6 +44,7 @@ export interface AdminUserCreate {
 }
 
 export interface AdminUserUpdate {
+  personnel_id?: string;
   full_name?: string;
   role?: Role;
   status?: UserStatus;

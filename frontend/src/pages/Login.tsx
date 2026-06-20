@@ -73,7 +73,7 @@ export function Login() {
             </Alert>
           )}
           <TextField
-            label="Personnel ID"
+            label="Name or Personnel ID"
             fullWidth
             required
             autoFocus

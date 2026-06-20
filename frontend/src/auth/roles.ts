@@ -20,6 +20,9 @@ export const ALL_ROLES: Role[] = [
   'admin',
 ];
 
+/** Roles that admins can assign in the current UI workflow. */
+export const ASSIGNABLE_ROLES: Role[] = ['team_leader', 'logistics', 'procurement', 'admin'];
+
 export function roleLabel(role: Role): string {
   return ROLE_LABELS[role] ?? role;
 }
