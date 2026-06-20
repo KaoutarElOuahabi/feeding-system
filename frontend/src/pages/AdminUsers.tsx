@@ -91,6 +91,7 @@ export function AdminUsers() {
   const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
   const [editName, setEditName] = useState('');
   const [editPersonnel, setEditPersonnel] = useState('');
+  const [editRole, setEditRole] = useState<Role>('team_leader');
   const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
   const [resetPassword, setResetPassword] = useState('');
   const [resetConfirm, setResetConfirm] = useState('');
@@ -216,6 +217,7 @@ export function AdminUsers() {
     setEditTarget(user);
     setEditName(user.full_name);
     setEditPersonnel(user.personnel_id);
+    setEditRole(user.role);
   }
 
   function handleLinesChange(event: SelectChangeEvent<number[]>) {
@@ -352,24 +354,7 @@ export function AdminUsers() {
                           </Typography>
                         </TableCell>
                         <TableCell>
-                          <Select<Role>
-                            size="small"
-                            value={u.role}
-                            disabled={isSelf || updateMutation.isPending}
-                            onChange={(e) =>
-                              updateMutation.mutate({
-                                id: u.id,
-                                patch: { role: e.target.value as Role },
-                              })
-                            }
-                            sx={{ minWidth: 150 }}
-                          >
-                            {ASSIGNABLE_ROLES.map((r) => (
-                              <MenuItem key={r} value={r}>
-                                {roleLabel(r)}
-                              </MenuItem>
-                            ))}
-                          </Select>
+                          <Chip size="small" label={roleLabel(u.role)} variant="outlined" />
                         </TableCell>
                         <TableCell>
                           <Chip
@@ -560,6 +545,7 @@ export function AdminUsers() {
           setEditTarget(null);
           setEditName('');
           setEditPersonnel('');
+          setEditRole('team_leader');
         }}
         PaperProps={{
           sx: {
@@ -585,6 +571,21 @@ export function AdminUsers() {
             value={editPersonnel}
             onChange={(e) => setEditPersonnel(e.target.value)}
           />
+          <TextField
+            label="Role"
+            select
+            fullWidth
+            value={editRole}
+            onChange={(e) => setEditRole(e.target.value as Role)}
+            disabled={editTarget?.id === me?.id}
+            helperText={editTarget?.id === me?.id ? 'Your own admin role cannot be changed here.' : undefined}
+          >
+            {ASSIGNABLE_ROLES.map((r) => (
+              <MenuItem key={r} value={r}>
+                {roleLabel(r)}
+              </MenuItem>
+            ))}
+          </TextField>
         </Stack>
         <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
           <Button
@@ -592,6 +593,7 @@ export function AdminUsers() {
               setEditTarget(null);
               setEditName('');
               setEditPersonnel('');
+              setEditRole('team_leader');
             }}
             sx={{ width: { xs: '50%', sm: 'auto' } }}
           >
@@ -612,6 +614,7 @@ export function AdminUsers() {
                 patch: {
                   full_name: editName,
                   personnel_id: editPersonnel,
+                  role: editRole,
                 },
               })
             }
