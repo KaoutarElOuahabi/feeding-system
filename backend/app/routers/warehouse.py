@@ -49,10 +49,16 @@ def get_queue(
 def get_material_kpi(
     material_code: str,
     line_id: int,
+    part_number_id: int | None = None,
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> MaterialKpiRead:
-    return warehouse_service.get_material_kpi(db, material_code, line_id)
+    return warehouse_service.get_material_kpi(
+        db,
+        material_code,
+        line_id,
+        part_number_id=part_number_id,
+    )
 
 
 @router.get("/returns", response_model=list[WarehouseQueueItem])

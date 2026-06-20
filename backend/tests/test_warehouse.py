@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 import app.models  # noqa: F401
 from app.core.database import Base
 from app.models.master_data import DailyPlan, Material, ProductionLine
+from app.models.master_data import Bom, PartNumber
 from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.stock import Stock
 from app.models.users import User
@@ -95,6 +96,76 @@ def test_material_kpi_returns_live_aggregates(client, seed_users, catalog):
     assert body["requested_today"] >= 4.0
     assert body["fed_this_week"] >= 2.0
     assert body["still_to_feed"] == max(body["week_planned"] - body["fed_this_week"], 0.0)
+
+
+def test_material_kpi_scopes_by_part_number(client, seed_users, catalog):
+    line_id = catalog["line_active_id"]
+    pn1_id = catalog["part_number_id"]
+
+    db = _TestingSession()
+    try:
+        pn2 = PartNumber(
+            part_number="PN-2",
+            production_line_id=line_id,
+            description="Second part",
+        )
+        db.add(pn2)
+        db.flush()
+        db.add(Bom(part_number_id=pn2.id, material_code="M1", qty_per_unit=1))
+
+        # PN-1 plans 10/week for M1, PN-2 plans 7000/week for M1.
+        for plan_date in plan_seed_dates():
+            db.add(
+                DailyPlan(
+                    plan_date=plan_date,
+                    production_line_id=line_id,
+                    part_number_id=pn1_id,
+                    material_code="M1",
+                    qty_needed_today=10,
+                )
+            )
+            db.add(
+                DailyPlan(
+                    plan_date=plan_date,
+                    production_line_id=line_id,
+                    part_number_id=pn2.id,
+                    material_code="M1",
+                    qty_needed_today=7000,
+                )
+            )
+        db.commit()
+
+        # Feed only PN-2 so PN-1 "still_to_feed" must not be reduced by PN-2 feed.
+        req = Request(
+            production_line_id=line_id,
+            part_number_id=pn2.id,
+            requested_by=2,
+            is_planned=True,
+        )
+        db.add(req)
+        db.flush()
+        db.add(
+            RequestLine(
+                request_id=req.id,
+                material_code="M1",
+                quantity=100,
+                qty_fed=25,
+                status=RequestLineStatus.IN_PROGRESS,
+            )
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r = client.get(
+        f"/warehouse/material-kpi?material_code=M1&line_id={line_id}&part_number_id={pn1_id}",
+        headers=_auth(client, "9001"),
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert body["week_planned"] > 0
+    assert body["fed_this_week"] == 0.0
+    assert body["still_to_feed"] == body["week_planned"]
 
 
 def test_queue_returns_sent_lines_with_stock(client, seed_users, catalog):
