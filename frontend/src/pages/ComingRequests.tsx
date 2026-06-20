@@ -172,10 +172,16 @@ function TimerDisplay({ remaining, planned }: { remaining: number; planned: bool
 
 function KpiDisplay({ item }: { item: WarehouseQueueItem }) {
   const kpiQuery = useQuery({
-    queryKey: ['material-kpi', item.material_code, item.production_line_id],
+    queryKey: ['material-kpi', item.material_code, item.production_line_id, item.part_number_id],
     queryFn: async () => {
       const { data } = await apiClient.get<MaterialKpi>('/warehouse/material-kpi', {
-        params: { material_code: item.material_code, line_id: item.production_line_id },
+        params: {
+          material_code: item.material_code,
+          line_id: item.production_line_id,
+          ...(item.part_number_id != null
+            ? { part_number_id: item.part_number_id }
+            : {}),
+        },
       });
       return data;
     },

@@ -257,8 +257,17 @@ def get_queue(
     ]
 
 
-def get_material_kpi(db: Session, material_code: str, line_id: int) -> MaterialKpiRead:
-    """Live warehouse KPIs for one material + line."""
+def get_material_kpi(
+    db: Session,
+    material_code: str,
+    line_id: int,
+    part_number_id: int | None = None,
+) -> MaterialKpiRead:
+    """Live warehouse KPIs for one material + line (+ optional part number).
+
+    When a part number is supplied, figures are scoped to (line, PN, material) so
+    shared raw materials do not leak demand/feed between different planned PNs.
+    """
     today = datetime.now(UTC).date()
     day_start = datetime.combine(today, time.min)
     day_end = day_start + timedelta(days=1)
@@ -275,47 +284,49 @@ def get_material_kpi(db: Session, material_code: str, line_id: int) -> MaterialK
         or 0
     )
 
-    week_planned = float(
-        db.scalar(
-            select(func.coalesce(func.sum(DailyPlan.qty_needed_today), 0)).where(
-                DailyPlan.material_code == material_code,
-                DailyPlan.production_line_id == line_id,
-                DailyPlan.plan_date >= plan_start,
-                DailyPlan.plan_date < plan_end,
-            )
-        )
-        or 0
+    week_plan_stmt = select(func.coalesce(func.sum(DailyPlan.qty_needed_today), 0)).where(
+        DailyPlan.material_code == material_code,
+        DailyPlan.production_line_id == line_id,
+        DailyPlan.plan_date >= plan_start,
+        DailyPlan.plan_date < plan_end,
     )
+    if part_number_id is not None:
+        week_plan_stmt = week_plan_stmt.where(DailyPlan.part_number_id == part_number_id)
+    week_planned = float(db.scalar(week_plan_stmt) or 0)
 
-    requested_today = float(
-        db.scalar(
-            select(func.coalesce(func.sum(RequestLine.quantity), 0))
-            .join(Request, Request.id == RequestLine.request_id)
-            .where(
-                RequestLine.material_code == material_code,
-                Request.production_line_id == line_id,
-                Request.created_at >= day_start,
-                Request.created_at < day_end,
-                RequestLine.status != RequestLineStatus.CANCELLED,
-            )
+    requested_today_stmt = (
+        select(func.coalesce(func.sum(RequestLine.quantity), 0))
+        .join(Request, Request.id == RequestLine.request_id)
+        .where(
+            RequestLine.material_code == material_code,
+            Request.production_line_id == line_id,
+            Request.created_at >= day_start,
+            Request.created_at < day_end,
+            RequestLine.status != RequestLineStatus.CANCELLED,
         )
-        or 0
     )
+    if part_number_id is not None:
+        requested_today_stmt = requested_today_stmt.where(
+            Request.part_number_id == part_number_id
+        )
+    requested_today = float(db.scalar(requested_today_stmt) or 0)
 
-    fed_this_week = float(
-        db.scalar(
-            select(func.coalesce(func.sum(RequestLine.qty_fed), 0))
-            .join(Request, Request.id == RequestLine.request_id)
-            .where(
-                RequestLine.material_code == material_code,
-                Request.production_line_id == line_id,
-                Request.created_at >= week_start_dt,
-                RequestLine.status != RequestLineStatus.CANCELLED,
-                Request.is_return.is_(False),
-            )
+    fed_this_week_stmt = (
+        select(func.coalesce(func.sum(RequestLine.qty_fed), 0))
+        .join(Request, Request.id == RequestLine.request_id)
+        .where(
+            RequestLine.material_code == material_code,
+            Request.production_line_id == line_id,
+            Request.created_at >= week_start_dt,
+            RequestLine.status != RequestLineStatus.CANCELLED,
+            Request.is_return.is_(False),
         )
-        or 0
     )
+    if part_number_id is not None:
+        fed_this_week_stmt = fed_this_week_stmt.where(
+            Request.part_number_id == part_number_id
+        )
+    fed_this_week = float(db.scalar(fed_this_week_stmt) or 0)
 
     still_to_feed = max(week_planned - fed_this_week, 0.0)
     return MaterialKpiRead(
