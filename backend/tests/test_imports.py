@@ -106,7 +106,7 @@ def _upload_plan_and_wait(client, path, personnel_id) -> dict:
 
 # --- LT10 upload ------------------------------------------------------------
 def test_lt10_upload_replaces_stock(client, seed_users, make_user, tmp_path):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     path = tmp_path / "lt10.xlsx"
     _make_lt10_file(path)
 
@@ -128,7 +128,7 @@ def test_lt10_upload_replaces_stock(client, seed_users, make_user, tmp_path):
 
 # --- Plan upload ------------------------------------------------------------
 def test_plan_upload_loads_daily_plan(client, seed_users, make_user, tmp_path):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     path = tmp_path / "plan.xlsx"
     _make_plan_file(path)
 
@@ -148,7 +148,7 @@ def test_plan_upload_loads_daily_plan(client, seed_users, make_user, tmp_path):
 
 def test_plan_upload_accepts_material_as_fert_header(client, seed_users, make_user, tmp_path):
     """The real SAP export heads the FERT column 'Material'; it must import the same."""
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     path = tmp_path / "plan_material.xlsx"
     _make_plan_file_material_header(path)
 
@@ -167,7 +167,7 @@ def test_plan_upload_accepts_material_as_fert_header(client, seed_users, make_us
 
 def test_plan_import_summary_reports_week_scope(make_user, tmp_path):
     """Plan imports should report the week they affect, keeping week buckets explicit."""
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     path = tmp_path / "plan_scope.xlsx"
     _make_plan_file(path)
 
@@ -212,7 +212,7 @@ def test_part_numbers_are_flagged_planned_when_active_week_has_plan(client, seed
 
 # --- Validation -------------------------------------------------------------
 def test_bad_plan_file_does_not_partially_import(client, seed_users, make_user, tmp_path):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     path = tmp_path / "bad.xlsx"
     _make_bad_file(path)
 
@@ -234,13 +234,13 @@ def test_bad_plan_file_does_not_partially_import(client, seed_users, make_user, 
 
 
 def test_plan_status_unknown_job_returns_404(client, seed_users, make_user):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     r = client.get("/imports/plan/status/999999", headers=_auth(client, "8000"))
     assert r.status_code == 404
 
 
 def test_non_excel_upload_rejected(client, seed_users, make_user, tmp_path):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     path = tmp_path / "notes.txt"
     path.write_text("hello")
     resp = _upload(client, "/imports/lt10", path, "8000")
@@ -250,7 +250,7 @@ def test_non_excel_upload_rejected(client, seed_users, make_user, tmp_path):
 
 # --- History + roles --------------------------------------------------------
 def test_history_lists_imports_newest_first(client, seed_users, make_user, tmp_path):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     lt10 = tmp_path / "lt10.xlsx"
     plan = tmp_path / "plan.xlsx"
     _make_lt10_file(lt10)

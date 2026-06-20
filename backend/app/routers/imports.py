@@ -1,6 +1,6 @@
-"""In-app spreadsheet upload endpoints (planner + admin).
+"""In-app spreadsheet upload endpoints (procurement + admin).
 
-The planner (and admin) upload the weekly plan and the LT10 stock export from the
+Procurement (and admin) upload the weekly plan and the LT10 stock export from the
 browser — no terminal. Each upload is saved to a temp file, run through the shared
 import logic (same code the CLI uses), then deleted. Imports are atomic: a bad file
 imports nothing and returns a clear 400, and every attempt is recorded in the log.
@@ -31,8 +31,8 @@ from app.schemas.imports import (
 )
 from app.services import imports as imports_service
 
-# The feeding person (planner) loads the new week; admin can do it too.
-require_import = require_role("planner", "admin")
+# Procurement owns import/update operations; admin keeps fallback access.
+require_import = require_role("procurement", "admin")
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 

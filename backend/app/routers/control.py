@@ -21,8 +21,8 @@ from app.schemas.control import (
 from app.services import control as control_service
 
 require_control = require_role("admin", "procurement")
-# Freeze-by-material (V1 Step 7) is also available to planners.
-require_freeze = require_role("admin", "procurement", "planner")
+# Freeze-by-material ownership is procurement (admin keeps fallback access).
+require_freeze = require_role("admin", "procurement")
 
 router = APIRouter(prefix="/control", tags=["control"])
 
@@ -46,7 +46,7 @@ def set_freeze(
     return control_service.set_freeze(db, current_user, payload)
 
 
-# --- Freeze-by-material (V1 Step 7): procurement + planner ------------------
+# --- Freeze-by-material (V1 Step 7): procurement (+ admin fallback) ---------
 @router.get("/material-search", response_model=list[MaterialSearchRow])
 def material_search(
     q: str = Query(..., min_length=1, description="Material code or description"),

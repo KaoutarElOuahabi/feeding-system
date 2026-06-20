@@ -1,4 +1,4 @@
-"""Admin weekly-plan editor endpoints."""
+"""Procurement/admin weekly-plan editor endpoints."""
 
 from datetime import UTC, date, datetime, timedelta
 from decimal import Decimal
@@ -20,7 +20,7 @@ from app.schemas.manage import (
     PlanManageUpdate,
 )
 
-require_admin = require_role("admin")
+require_admin = require_role("procurement", "admin")
 
 router = APIRouter(prefix="/plan/manage", tags=["plan-manage"])
 

@@ -164,7 +164,7 @@ def test_control_requires_admin_or_procurement(client, seed_users, catalog):
     assert client.get("/control/materials", headers=_auth(client, "9001")).status_code == 403
 
 
-# --- V1 Step 7: freeze-by-material (procurement + planner) -------------------
+# --- V1 Step 7: freeze-by-material (procurement + admin) ---------------------
 def _second_pn_using(material: str, line_name: str = "Line B") -> int:
     """Add a second line + PN whose BOM also uses `material`. Returns the PN id."""
     db = _TestingSession()
@@ -183,7 +183,7 @@ def _second_pn_using(material: str, line_name: str = "Line B") -> int:
 
 
 def test_material_search_finds_bom_materials(client, seed_users, catalog, make_user):
-    make_user("8000", "planner")  # planner has access to the freeze-by-material page
+    make_user("8000", "procurement")  # procurement owns freeze-by-material
     rows = client.get("/control/material-search?q=M1", headers=_auth(client, "8000")).json()
     assert any(r["material_code"] == "M1" for r in rows)
 
@@ -243,10 +243,10 @@ def test_freeze_material_rejects_pn_not_using_material(client, seed_users, catal
     assert r.status_code == 400
 
 
-def test_freeze_by_material_planner_allowed_team_leader_forbidden(
+def test_freeze_by_material_procurement_allowed_team_leader_forbidden(
     client, seed_users, catalog, make_user
 ):
-    make_user("8000", "planner")
+    make_user("8000", "procurement")
     url = "/control/material-usage?material_code=M1"
     assert client.get(url, headers=_auth(client, "8000")).status_code == 200
     # Team leader / logistics may not use the freeze-by-material endpoints.

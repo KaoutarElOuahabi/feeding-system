@@ -1,4 +1,4 @@
-"""Stock Control endpoints (admin only).
+"""Stock Control endpoints (procurement + admin).
 
 Block a material or cap its weekly quantity — on a single part number or on every
 part number that uses it. Restrictions apply to the current week and reset with
@@ -21,7 +21,7 @@ from app.schemas.stock_control import (
 from app.services import control as control_service
 from app.services import stock_control as service
 
-require_admin = require_role("admin")
+require_admin = require_role("procurement", "admin")
 
 router = APIRouter(prefix="/stock-control", tags=["stock-control"])
 
