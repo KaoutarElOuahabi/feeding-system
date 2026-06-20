@@ -26,7 +26,7 @@ def upgrade() -> None:
     if 'is_return' not in existing_columns:
         op.add_column(
             'requests',
-            sa.Column('is_return', sa.Boolean(), server_default=sa.text('0'), nullable=False),
+            sa.Column('is_return', sa.Boolean(), server_default=sa.text('false'), nullable=False),
         )
 
     if 'source_request_line_id' not in existing_columns:
