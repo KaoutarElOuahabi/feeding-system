@@ -58,6 +58,12 @@ class User(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime, nullable=False, server_default=func.now()
     )
+    # Successful login timestamp (UTC).
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Heartbeat updated by the frontend while a user is active in the app.
+    last_seen_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    # Start of the currently active app session.
+    session_started_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
 
 
 class UserLine(Base):

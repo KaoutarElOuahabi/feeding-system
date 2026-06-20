@@ -4,7 +4,7 @@ Minimal for Stage A. The full admin UI (Stage D) and the procurement role
 (Stage C) build on these. All routes require the admin role for now.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import delete, select
@@ -29,6 +29,7 @@ from app.services import planning
 require_admin = require_role("admin")
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+ONLINE_WINDOW = timedelta(minutes=2)
 
 
 # --- user management --------------------------------------------------------
@@ -45,7 +46,12 @@ def _lines_by_user(db: Session) -> dict[int, list[ProductionLine]]:
     return grouped
 
 
-def _to_admin_user(user: User, lines: list[ProductionLine]) -> AdminUserRead:
+def _to_admin_user(user: User, lines: list[ProductionLine], now: datetime) -> AdminUserRead:
+    online = bool(user.last_seen_at and (now - user.last_seen_at) <= ONLINE_WINDOW)
+    active_seconds = None
+    if online and user.session_started_at is not None:
+        active_seconds = max(int((now - user.session_started_at).total_seconds()), 0)
+
     return AdminUserRead(
         id=user.id,
         personnel_id=user.personnel_id,
@@ -54,6 +60,11 @@ def _to_admin_user(user: User, lines: list[ProductionLine]) -> AdminUserRead:
         status=user.status,
         is_active=user.is_active,
         created_at=user.created_at,
+        last_login_at=user.last_login_at,
+        last_seen_at=user.last_seen_at,
+        session_started_at=user.session_started_at,
+        online=online,
+        active_seconds=active_seconds,
         lines=[ProductionLineRead.model_validate(li) for li in lines],
     )
 
@@ -70,7 +81,8 @@ def list_users(db: Session = Depends(get_db)) -> list[AdminUserRead]:
         ).all()
     )
     lines_map = _lines_by_user(db)
-    return [_to_admin_user(u, lines_map.get(u.id, [])) for u in users]
+    now = datetime.now(UTC).replace(tzinfo=None)
+    return [_to_admin_user(u, lines_map.get(u.id, []), now) for u in users]
 
 
 @router.post("/users", response_model=AdminUserRead, status_code=status.HTTP_201_CREATED)
@@ -94,7 +106,7 @@ def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> Admi
     db.add(user)
     db.commit()
     db.refresh(user)
-    return _to_admin_user(user, [])
+    return _to_admin_user(user, [], datetime.now(UTC).replace(tzinfo=None))
 
 
 @router.patch("/users/{user_id}", response_model=AdminUserRead)
@@ -131,7 +143,7 @@ def update_user(
     db.commit()
     db.refresh(user)
     lines_map = _lines_by_user(db)
-    return _to_admin_user(user, lines_map.get(user.id, []))
+    return _to_admin_user(user, lines_map.get(user.id, []), datetime.now(UTC).replace(tzinfo=None))
 
 
 @router.get("/users/{user_id}/lines", response_model=list[ProductionLineRead])
