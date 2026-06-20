@@ -15,6 +15,7 @@ export interface User {
   role: Role;
   status: UserStatus;
   is_active: boolean;
+  must_change_password: boolean;
   created_at: string;
 }
 

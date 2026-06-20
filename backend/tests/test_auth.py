@@ -87,3 +87,41 @@ def test_role_enforcement_blocks_other_roles(client, seed_users):
 
 def test_role_enforcement_requires_authentication(client, seed_users):
     assert client.get("/_test/logistics-only").status_code == 401
+
+
+def test_forced_password_change_flow(client, seed_users):
+    # Admin creates account with temporary password.
+    created = client.post(
+        "/admin/users",
+        json={
+            "personnel_id": "7001",
+            "full_name": "Temp User",
+            "password": "Temp123!",
+            "role": "team_leader",
+        },
+        headers={"Authorization": f"Bearer {access_token(client, '1000')}"},
+    )
+    assert created.status_code == 201
+    assert created.json()["must_change_password"] is True
+
+    token = login(client, "7001", "Temp123!").json()["access_token"]
+    auth = {"Authorization": f"Bearer {token}"}
+
+    # /me stays accessible so the frontend can route to change-password.
+    me = client.get("/me", headers=auth)
+    assert me.status_code == 200
+    assert me.json()["must_change_password"] is True
+
+    # Other protected routes are blocked until password is changed.
+    assert client.get("/production-lines", headers=auth).status_code == 403
+
+    changed = client.post(
+        "/me/change-password",
+        json={"current_password": "Temp123!", "new_password": "Temp456!"},
+        headers=auth,
+    )
+    assert changed.status_code == 200
+    assert changed.json()["must_change_password"] is False
+
+    # Existing token can now access protected routes.
+    assert client.get("/production-lines", headers=auth).status_code == 200

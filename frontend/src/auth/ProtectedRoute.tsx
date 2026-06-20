@@ -3,6 +3,7 @@ import { Navigate, useLocation } from 'react-router-dom';
 import { Box, CircularProgress } from '@mui/material';
 
 import type { Role } from '../api/types';
+import { homePathForRole } from './roles';
 import { useAuth } from './AuthContext';
 
 interface ProtectedRouteProps {
@@ -25,6 +26,14 @@ export function ProtectedRoute({ children, allowedRoles }: ProtectedRouteProps) 
 
   if (!isAuthenticated) {
     return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+  }
+
+  if (user?.must_change_password && location.pathname !== '/change-password') {
+    return <Navigate to="/change-password" replace />;
+  }
+
+  if (!user?.must_change_password && location.pathname === '/change-password') {
+    return <Navigate to={homePathForRole(user?.role ?? 'team_leader')} replace />;
   }
 
   if (allowedRoles && user && !allowedRoles.includes(user.role)) {

@@ -16,6 +16,7 @@ from app.core.security import hash_password, require_role
 from app.models.master_data import PartNumber, ProductionLine, WeeklyAdjustment
 from app.models.users import User, UserLine, UserStatus
 from app.schemas.admin import (
+    AdminPasswordReset,
     AdminUserCreate,
     AdminUserRead,
     AdminUserUpdate,
@@ -59,6 +60,7 @@ def _to_admin_user(user: User, lines: list[ProductionLine], now: datetime) -> Ad
         role=user.role,
         status=user.status,
         is_active=user.is_active,
+        must_change_password=user.must_change_password,
         created_at=user.created_at,
         last_login_at=user.last_login_at,
         last_seen_at=user.last_seen_at,
@@ -109,6 +111,7 @@ def create_user(payload: AdminUserCreate, db: Session = Depends(get_db)) -> Admi
         password_hash=hash_password(payload.password),
         role=payload.role,
         status=UserStatus.ACTIVE,
+        must_change_password=True,
     )
     db.add(user)
     db.commit()
@@ -150,6 +153,32 @@ def update_user(
         user.status = payload.status
     if payload.is_active is not None:
         user.is_active = payload.is_active
+    db.commit()
+    db.refresh(user)
+    lines_map = _lines_by_user(db)
+    return _to_admin_user(user, lines_map.get(user.id, []), datetime.now(UTC).replace(tzinfo=None))
+
+
+@router.post("/users/{user_id}/reset-password", response_model=AdminUserRead)
+def reset_user_password(
+    user_id: int,
+    payload: AdminPasswordReset,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> AdminUserRead:
+    user = db.get(User, user_id)
+    if user is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
+    if user_id == current_user.id:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Use Change Password for your own account.",
+        )
+
+    user.password_hash = hash_password(payload.new_password)
+    user.must_change_password = True
+    user.last_seen_at = None
+    user.session_started_at = None
     db.commit()
     db.refresh(user)
     lines_map = _lines_by_user(db)

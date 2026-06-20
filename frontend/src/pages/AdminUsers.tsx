@@ -88,6 +88,9 @@ export function AdminUsers() {
   // Assign-lines dialog state.
   const [linesTarget, setLinesTarget] = useState<AdminUser | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<number[]>([]);
+  const [resetTarget, setResetTarget] = useState<AdminUser | null>(null);
+  const [resetPassword, setResetPassword] = useState('');
+  const [resetConfirm, setResetConfirm] = useState('');
 
   const usersQuery = useQuery({
     queryKey: ['admin-users'],
@@ -156,6 +159,24 @@ export function AdminUsers() {
     },
     onError: (error) =>
       setToast({ msg: apiErrorMessage(error, 'Failed to update lines.'), severity: 'error' }),
+  });
+
+  const resetPasswordMutation = useMutation({
+    mutationFn: async (vars: { id: number; new_password: string }) => {
+      const { data } = await apiClient.post<AdminUser>(`/admin/users/${vars.id}/reset-password`, {
+        new_password: vars.new_password,
+      });
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Password reset. User must change it on next login.', severity: 'success' });
+      setResetTarget(null);
+      setResetPassword('');
+      setResetConfirm('');
+      invalidate();
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to reset password.'), severity: 'error' }),
   });
 
   const allUsers = useMemo(() => usersQuery.data ?? [], [usersQuery.data]);
@@ -401,6 +422,16 @@ export function AdminUsers() {
                                 Edit lines
                               </Button>
                             )}
+                            {!isSelf && (
+                              <Button
+                                size="small"
+                                variant="outlined"
+                                color="warning"
+                                onClick={() => setResetTarget(u)}
+                              >
+                                Reset password
+                              </Button>
+                            )}
                           </Stack>
                         </TableCell>
                       </TableRow>
@@ -471,6 +502,78 @@ export function AdminUsers() {
           </Button>
           <Button variant="contained" disabled={!createValid} onClick={() => createMutation.mutate()} sx={{ width: { xs: '50%', sm: 'auto' } }}>
             Create
+          </Button>
+        </Stack>
+      </Drawer>
+
+      <Drawer
+        anchor={isMobile ? 'bottom' : 'right'}
+        open={resetTarget !== null}
+        onClose={() => {
+          setResetTarget(null);
+          setResetPassword('');
+          setResetConfirm('');
+        }}
+        PaperProps={{
+          sx: {
+            width: { xs: '100%', sm: 420 },
+            height: { xs: '100%', sm: '100%' },
+            p: 2,
+          },
+        }}
+      >
+        <Typography variant="h2" sx={{ mb: 1 }}>
+          Reset password — {resetTarget?.full_name}
+        </Typography>
+        <Stack spacing={1} sx={{ flexGrow: 1 }}>
+          <Typography variant="body2" color="text.secondary">
+            Set a temporary password. User will be forced to change it after next login.
+          </Typography>
+          <TextField
+            label="Temporary password"
+            type="password"
+            fullWidth
+            value={resetPassword}
+            onChange={(e) => setResetPassword(e.target.value)}
+            error={resetPassword !== '' && resetPassword.length < 8}
+            helperText="At least 8 characters"
+          />
+          <TextField
+            label="Confirm temporary password"
+            type="password"
+            fullWidth
+            value={resetConfirm}
+            onChange={(e) => setResetConfirm(e.target.value)}
+            error={resetConfirm !== '' && resetConfirm !== resetPassword}
+          />
+        </Stack>
+        <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
+          <Button
+            onClick={() => {
+              setResetTarget(null);
+              setResetPassword('');
+              setResetConfirm('');
+            }}
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Cancel
+          </Button>
+          <Button
+            variant="contained"
+            color="warning"
+            disabled={
+              resetPasswordMutation.isPending ||
+              resetPassword.length < 8 ||
+              resetConfirm !== resetPassword ||
+              resetTarget === null
+            }
+            onClick={() =>
+              resetTarget &&
+              resetPasswordMutation.mutate({ id: resetTarget.id, new_password: resetPassword })
+            }
+            sx={{ width: { xs: '50%', sm: 'auto' } }}
+          >
+            Reset
           </Button>
         </Stack>
       </Drawer>

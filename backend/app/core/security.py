@@ -110,6 +110,26 @@ def get_current_user(
     # Reject tokens for deactivated or not-yet-approved/rejected accounts.
     if user is None or not user.is_active or user.status != UserStatus.ACTIVE:
         raise credentials_exception
+    if user.must_change_password:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Password change required",
+        )
+    return user
+
+
+def get_current_user_for_password_change(
+    token: str = Depends(oauth2_scheme),
+    db: Session = Depends(get_db),
+) -> User:
+    payload = decode_token(token, TOKEN_TYPE_ACCESS)
+    subject = payload.get("sub")
+    if subject is None:
+        raise credentials_exception
+
+    user = db.get(User, int(subject))
+    if user is None or not user.is_active or user.status != UserStatus.ACTIVE:
+        raise credentials_exception
     return user
 
 

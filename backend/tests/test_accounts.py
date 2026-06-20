@@ -42,7 +42,24 @@ def test_admin_creates_account_directly_active(client, seed_users):
     )
     assert r.status_code == 201
     assert r.json()["status"] == "active"
+    assert r.json()["must_change_password"] is True
     assert login(client, "4001", SIGNUP_PW).status_code == 200
+
+
+def test_admin_resets_password_forces_change(client, seed_users):
+    uid = _user_id(client, "5260")
+    r = client.post(
+        f"/admin/users/{uid}/reset-password",
+        json={"new_password": "Reset123!"},
+        headers=_auth(client, "1000"),
+    )
+    assert r.status_code == 200
+    assert r.json()["must_change_password"] is True
+
+    # Old password no longer works.
+    assert login(client, "5260", TEST_PASSWORD).status_code == 401
+    # New temporary password works.
+    assert login(client, "5260", "Reset123!").status_code == 200
 
 
 def test_admin_changes_role(client, seed_users):
