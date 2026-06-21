@@ -198,79 +198,28 @@ def upsert_stock(conn: Connection, df: pd.DataFrame) -> int:
     written = 0
     for _, row in agg.iterrows():
         batch_key = row["batch_key"]
-        has_batch = not pd.isna(batch_key)
-        batch_db = str(batch_key) if has_batch else ""
-
-        target_id = None
-        if has_batch:
-            target_id = conn.execute(
-                text(
-                    "SELECT id FROM stock "
-                    "WHERE hu = :hu AND material_code = :m AND batch = :batch "
-                    "ORDER BY id DESC LIMIT 1"
-                ),
-                {"hu": row["hu"], "m": row["material_code"], "batch": batch_db},
-            ).scalar()
-        else:
-            # Empty batch is treated as NULL for dedupe: if a real-batch row exists
-            # for the same HU+material, update that row instead of creating ''.
-            target_id = conn.execute(
-                text(
-                    "SELECT id FROM stock "
-                    "WHERE hu = :hu AND material_code = :m AND batch <> '' "
-                    "ORDER BY id DESC LIMIT 1"
-                ),
-                {"hu": row["hu"], "m": row["material_code"]},
-            ).scalar()
-            if target_id is None:
-                target_id = conn.execute(
-                    text(
-                        "SELECT id FROM stock "
-                        "WHERE hu = :hu AND material_code = :m AND batch = '' "
-                        "ORDER BY id DESC LIMIT 1"
-                    ),
-                    {"hu": row["hu"], "m": row["material_code"]},
-                ).scalar()
-
-        if target_id is None:
-            conn.execute(
-                text(
-                    """
-                    INSERT INTO stock
-                        (material_code, storage_type, storage_bin, hu, batch, quantity, last_updated)
-                    VALUES (:m, :t, :b, :hu, :batch, :q, :ts)
-                    """
-                ),
-                {
-                    "m": row["material_code"],
-                    "t": row["storage_type"],
-                    "b": row["storage_bin"],
-                    "hu": row["hu"],
-                    "batch": batch_db,
-                    "q": float(row["quantity"]),
-                    "ts": now,
-                },
-            )
-        else:
-            conn.execute(
-                text(
-                    """
-                    UPDATE stock
-                    SET storage_type = :t,
-                        storage_bin = :b,
-                        quantity = :q,
-                        last_updated = :ts
-                    WHERE id = :id
-                    """
-                ),
-                {
-                    "id": target_id,
-                    "t": row["storage_type"],
-                    "b": row["storage_bin"],
-                    "q": float(row["quantity"]),
-                    "ts": now,
-                },
-            )
+        batch_db = "" if pd.isna(batch_key) else str(batch_key)
+        conn.execute(
+            text(
+                """
+                INSERT INTO stock
+                    (material_code, storage_type, storage_bin, hu, batch, quantity, last_updated)
+                VALUES (:m, :t, :b, :hu, :batch, :q, :ts)
+                ON CONFLICT (storage_type, storage_bin, material_code, hu, batch)
+                DO UPDATE SET quantity = EXCLUDED.quantity,
+                              last_updated = EXCLUDED.last_updated
+                """
+            ),
+            {
+                "m": row["material_code"],
+                "t": row["storage_type"],
+                "b": row["storage_bin"],
+                "hu": row["hu"],
+                "batch": batch_db,
+                "q": float(row["quantity"]),
+                "ts": now,
+            },
+        )
         written += 1
     return written
 
