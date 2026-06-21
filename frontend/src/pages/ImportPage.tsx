@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -86,6 +86,71 @@ function formatTimestamp(iso: string): string {
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString();
+}
+
+function isImportOk(status: string | null | undefined): boolean {
+  return status === 'OK';
+}
+
+function startOfWeekMonday(date: Date): Date {
+  const d = new Date(date);
+  d.setHours(0, 0, 0, 0);
+  const day = d.getDay();
+  const delta = (day + 6) % 7;
+  d.setDate(d.getDate() - delta);
+  return d;
+}
+
+function addDaysSafe(date: Date, days: number): Date {
+  const d = new Date(date);
+  d.setDate(d.getDate() + days);
+  return d;
+}
+
+function isoWeekNumber(date: Date): number {
+  const d = new Date(Date.UTC(date.getFullYear(), date.getMonth(), date.getDate()));
+  // ISO week: Thursday determines the year of the week.
+  d.setUTCDate(d.getUTCDate() + 4 - (d.getUTCDay() || 7));
+  const yearStart = new Date(Date.UTC(d.getUTCFullYear(), 0, 1));
+  return Math.ceil((((d.getTime() - yearStart.getTime()) / 86400000) + 1) / 7);
+}
+
+function parsePlanWeekStartFromMessage(message: string | null | undefined, importedAt: string): Date | null {
+  if (!message) return null;
+  // Example: "2109 rows, week Jun 22–Jun 28, 72 lines, 1126 materials"
+  const match = message.match(/week\s+([A-Za-z]{3})\s+(\d{1,2})/i);
+  if (!match) return null;
+
+  const monthAbbr = match[1].toLowerCase();
+  const day = Number(match[2]);
+  if (!Number.isFinite(day)) return null;
+
+  const months: Record<string, number> = {
+    jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5,
+    jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11,
+  };
+  const month = months[monthAbbr];
+  if (month === undefined) return null;
+
+  const imported = new Date(importedAt);
+  const importedYear = Number.isNaN(imported.getTime()) ? new Date().getFullYear() : imported.getFullYear();
+
+  let candidate = new Date(importedYear, month, day);
+  const diffDays = (candidate.getTime() - imported.getTime()) / 86400000;
+  if (diffDays > 200) {
+    candidate = new Date(importedYear - 1, month, day);
+  } else if (diffDays < -200) {
+    candidate = new Date(importedYear + 1, month, day);
+  }
+  return startOfWeekMonday(candidate);
+}
+
+function expectedOperationalWeekStart(now: Date): Date {
+  // Sunday imports are usually preparing Monday go-live, so target next week.
+  if (now.getDay() === 0) {
+    return startOfWeekMonday(addDaysSafe(now, 1));
+  }
+  return startOfWeekMonday(now);
 }
 
 function weekStart(date: Date): Date {
@@ -281,6 +346,41 @@ export function ImportPage() {
   });
 
   const rows = historyQuery.data ?? [];
+
+  const latestPlan = useMemo(
+    () => rows.find((r) => r.import_type === 'plan') ?? null,
+    [rows],
+  );
+  const latestLt10 = useMemo(
+    () => rows.find((r) => r.import_type === 'lt10') ?? null,
+    [rows],
+  );
+
+  const planWeekStart = useMemo(
+    () => (latestPlan ? parsePlanWeekStartFromMessage(latestPlan.message, latestPlan.imported_at) : null),
+    [latestPlan],
+  );
+  const expectedWeekStart = useMemo(() => expectedOperationalWeekStart(new Date()), []);
+
+  const planWeekNo = planWeekStart ? isoWeekNumber(planWeekStart) : null;
+  const expectedWeekNo = isoWeekNumber(expectedWeekStart);
+  const planMatchesExpectedWeek =
+    planWeekStart !== null &&
+    toYmd(planWeekStart) === toYmd(expectedWeekStart);
+
+  const importReady =
+    isImportOk(latestPlan?.status) &&
+    isImportOk(latestLt10?.status) &&
+    planMatchesExpectedWeek;
+
+  const goLiveIssues: string[] = [];
+  if (!latestPlan) goLiveIssues.push('Weekly plan import is missing.');
+  else if (!isImportOk(latestPlan.status)) goLiveIssues.push('Weekly plan import is not OK.');
+  if (!latestLt10) goLiveIssues.push('LT10 stock import is missing.');
+  else if (!isImportOk(latestLt10.status)) goLiveIssues.push('LT10 stock import is not OK.');
+  if (latestPlan && !planMatchesExpectedWeek) {
+    goLiveIssues.push(`Plan week does not match expected production week (expected week ${expectedWeekNo}).`);
+  }
 
   const [stockSearch, setStockSearch] = useState('');
   const [editingStockId, setEditingStockId] = useState<number | null>(null);
@@ -514,6 +614,85 @@ export function ImportPage() {
 
       {tab === 'import' && (
         <>
+          <Paper sx={{ p: 2.5, border: '1px solid', borderColor: importReady ? 'success.light' : 'warning.light' }}>
+            <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }}>
+              <Box sx={{ flexGrow: 1 }}>
+                <Typography variant="h6">Go-live checklist</Typography>
+                <Typography variant="body2" color="text.secondary">
+                  Confirm both imports are OK before starting production requests.
+                </Typography>
+              </Box>
+              <Chip
+                color={importReady ? 'success' : 'warning'}
+                label={importReady ? `Ready for week ${expectedWeekNo}` : 'Action needed'}
+              />
+            </Stack>
+
+            <Stack spacing={1.25} sx={{ mt: 2 }}>
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+                <Typography variant="body2">
+                  Expected production week: Week {expectedWeekNo}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {toYmd(expectedWeekStart)} to {toYmd(addDaysSafe(expectedWeekStart, 6))}
+                </Typography>
+              </Box>
+
+              <Alert severity={planMatchesExpectedWeek ? 'success' : 'warning'} sx={{ py: 0.5 }}>
+                Plan week detected: {planWeekNo ? `Week ${planWeekNo}` : 'Unknown'}
+                {' · '}
+                Expected: Week {expectedWeekNo}
+                {!planMatchesExpectedWeek && planWeekNo ? ' · Mismatch, please import the expected week plan.' : ''}
+                {!latestPlan ? ' · No plan import found yet.' : ''}
+              </Alert>
+
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+                <Typography variant="body2">
+                  Weekly plan import: {latestPlan ? (isImportOk(latestPlan.status) ? 'OK' : latestPlan.status) : 'Missing'}
+                  {planWeekNo ? ` (Week ${planWeekNo})` : ''}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {latestPlan ? formatTimestamp(latestPlan.imported_at) : 'No plan import yet'}
+                </Typography>
+              </Box>
+
+              <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
+                <Typography variant="body2">
+                  LT10 stock import: {latestLt10 ? (isImportOk(latestLt10.status) ? 'OK' : latestLt10.status) : 'Missing'}
+                </Typography>
+                <Typography variant="caption" color="text.secondary">
+                  {latestLt10 ? formatTimestamp(latestLt10.imported_at) : 'No LT10 import yet'}
+                </Typography>
+              </Box>
+            </Stack>
+
+            {!planMatchesExpectedWeek && latestPlan && (
+              <Alert severity="warning" sx={{ mt: 2 }}>
+                Latest plan appears to target a different week than the expected production week.
+                Please import the weekly plan for Week {expectedWeekNo} before go-live.
+              </Alert>
+            )}
+
+            {planWeekStart === null && latestPlan && (
+              <Alert severity="info" sx={{ mt: 2 }}>
+                Could not detect week from the plan import message. Verify the imported file dates manually.
+              </Alert>
+            )}
+
+            {!importReady && (
+              <Alert severity="error" sx={{ mt: 2 }}>
+                <Typography variant="body2" sx={{ fontWeight: 700, mb: 0.5 }}>
+                  Go-live blocked
+                </Typography>
+                {goLiveIssues.map((issue) => (
+                  <Typography key={issue} variant="body2">
+                    • {issue}
+                  </Typography>
+                ))}
+              </Alert>
+            )}
+          </Paper>
+
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={3}>
             <UploadCard
               endpoint="/imports/plan"

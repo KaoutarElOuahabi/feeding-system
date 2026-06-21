@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
@@ -23,8 +23,10 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
   useMediaQuery,
   useTheme,
@@ -128,6 +130,12 @@ function toLocalDateISO(iso: string): string {
   return local.toISOString().slice(0, 10);
 }
 
+function lineDisplayName(lineId: number, lineNameById: Map<number, string>): string {
+  const known = lineNameById.get(lineId);
+  if (known) return known;
+  return `Line ${lineId} (inactive or not assigned)`;
+}
+
 export function ProductionRequests() {
   const { user } = useAuth();
   const theme = useTheme();
@@ -137,6 +145,9 @@ export function ProductionRequests() {
   const [statusFilter, setStatusFilter] = useState<RequestLineStatus[]>([]);
   const [fromDate, setFromDate] = useState('');
   const [toDate, setToDate] = useState(() => todayLocalISO());
+  const [search, setSearch] = useState('');
+  const [page, setPage] = useState(0);
+  const [rowsPerPage, setRowsPerPage] = useState(10);
   const [toast, setToast] = useState<{ msg: string; severity: 'success' | 'error' } | null>(null);
   const [returnDialog, setReturnDialog] = useState<{
     lineId: number;
@@ -147,6 +158,13 @@ export function ProductionRequests() {
   const [returnQty, setReturnQty] = useState('');
   const [returnCause, setReturnCause] = useState<string>(RETURN_CAUSES[0]);
   const [returnNote, setReturnNote] = useState('');
+
+  const hasActiveFilters =
+    search.trim() !== '' ||
+    lineFilter.length > 0 ||
+    statusFilter.length > 0 ||
+    fromDate !== '' ||
+    toDate !== todayLocalISO();
 
   const requestsQuery = useQuery({
     queryKey: ['my-requests'],
@@ -202,13 +220,23 @@ export function ProductionRequests() {
       seen.add(request.production_line_id);
       opts.push({
         id: request.production_line_id,
-        name: lineNameById.get(request.production_line_id) ?? `Line ${request.production_line_id}`,
+        name: lineDisplayName(request.production_line_id, lineNameById),
       });
     }
     return opts.sort((a, b) => a.name.localeCompare(b.name));
   }, [requestsQuery.data, lineNameById]);
 
+  const missingLineIds = useMemo(() => {
+    const ids = new Set<number>();
+    for (const request of requestsQuery.data ?? []) {
+      if (request.is_return) continue;
+      if (!lineNameById.has(request.production_line_id)) ids.add(request.production_line_id);
+    }
+    return Array.from(ids).sort((a, b) => a - b);
+  }, [requestsQuery.data, lineNameById]);
+
   const rows = useMemo<Row[]>(() => {
+    const term = search.trim().toLowerCase();
     const result: Row[] = [];
     for (const request of requestsQuery.data ?? []) {
       if (request.is_return) continue;
@@ -217,8 +245,7 @@ export function ProductionRequests() {
           line,
           requestedAt: request.created_at,
           productionLineId: request.production_line_id,
-          productionLineName:
-            lineNameById.get(request.production_line_id) ?? `Line ${request.production_line_id}`,
+          productionLineName: lineDisplayName(request.production_line_id, lineNameById),
           isPlanned: request.is_planned,
           unplannedStatus: request.unplanned_status,
           rejectedReason: request.rejected_reason,
@@ -234,9 +261,26 @@ export function ProductionRequests() {
       const reqDate = toLocalDateISO(row.requestedAt);
       if (fromDate && reqDate < fromDate) return false;
       if (toDate && reqDate > toDate) return false;
+      if (term) {
+        const haystack = `${row.line.material_code} ${row.productionLineName} ${row.line.status}`.toLowerCase();
+        if (!haystack.includes(term)) return false;
+      }
       return true;
+    }).sort((a, b) => {
+      const timeDelta = new Date(b.requestedAt).getTime() - new Date(a.requestedAt).getTime();
+      if (timeDelta !== 0) return timeDelta;
+      return b.line.id - a.line.id;
     });
-  }, [requestsQuery.data, lineNameById, returnBySourceLineId, lineFilter, statusFilter, fromDate, toDate]);
+  }, [requestsQuery.data, lineNameById, returnBySourceLineId, lineFilter, statusFilter, fromDate, toDate, search]);
+
+  useEffect(() => {
+    setPage(0);
+  }, [lineFilter, statusFilter, fromDate, toDate, search]);
+
+  const pagedRows = useMemo(() => {
+    const start = page * rowsPerPage;
+    return rows.slice(start, start + rowsPerPage);
+  }, [rows, page, rowsPerPage]);
 
   const seenKeys = useMemo(() => {
     if (!user?.personnel_id) return new Set<string>();
@@ -332,99 +376,149 @@ export function ProductionRequests() {
     });
   }
 
+  function clearFilters() {
+    setSearch('');
+    setLineFilter([]);
+    setStatusFilter([]);
+    setFromDate('');
+    setToDate(todayLocalISO());
+    setPage(0);
+  }
+
   return (
     <Stack spacing={3}>
       <Box
         sx={{
           display: 'flex',
-          alignItems: { xs: 'flex-start', sm: 'flex-end' },
-          justifyContent: 'space-between',
+          flexDirection: 'column',
           gap: 2,
-          flexDirection: { xs: 'column', sm: 'row' },
         }}
       >
         <Box>
           <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>
             My Requests
           </Typography>
-          <Typography color="text.secondary" sx={{ fontSize: 13 }}>
-            Team Leader view · {new Date().toLocaleDateString()} · Track request and return progress
+          <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.25 }}>
+            Team Leader dashboard • {new Date().toLocaleDateString()}
+          </Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 12, mt: 0.5 }}>
+            Track request status and return progress.
           </Typography>
           {unseenKeys.size > 0 && (
             <Chip sx={{ mt: 1 }} color="warning" size="small" label={`${unseenKeys.size} new update${unseenKeys.size > 1 ? 's' : ''}`} />
           )}
         </Box>
-        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 160 }, width: { xs: '100%', sm: 'auto' } }}>
-          <InputLabel id="line-filter-label" shrink>
-            Line
-          </InputLabel>
-          <Select<number[]>
-            labelId="line-filter-label"
-            multiple
-            input={<OutlinedInput notched label="Line" />}
-            value={lineFilter}
-            onChange={handleLineFilterChange}
-            renderValue={(selected) => {
-              if (selected.length === 0) return 'All lines';
-              return selected
-                .map((id) => lineOptions.find((l) => l.id === id)?.name ?? String(id))
-                .join(', ');
+
+        <Paper sx={{ p: 2 }}>
+          <Stack
+            direction={{ xs: 'column', md: 'row' }}
+            spacing={1.5}
+            sx={{
+              alignItems: { xs: 'stretch', md: 'center' },
+              flexWrap: 'wrap',
             }}
           >
-            {lineOptions.map((line) => (
-              <MenuItem key={line.id} value={line.id}>
-                {line.name}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-        <FormControl size="small" sx={{ minWidth: { xs: '100%', sm: 160 }, width: { xs: '100%', sm: 'auto' } }}>
-          <InputLabel id="status-filter-label" shrink>
-            Status
-          </InputLabel>
-          <Select<RequestLineStatus[]>
-            labelId="status-filter-label"
-            multiple
-            input={<OutlinedInput notched label="Status" />}
-            value={statusFilter}
-            onChange={handleStatusFilterChange}
-            renderValue={(selected) => {
-              if (selected.length === 0) return 'All status';
-              return selected
-                .map((st) => STATUS_FILTERS.find((f) => f.value === st)?.label ?? st)
-                .join(', ');
-            }}
-          >
-            {STATUS_FILTERS.map((option) => (
-              <MenuItem key={option.value} value={option.value}>
-                {option.label}
-              </MenuItem>
-            ))}
-          </Select>
-        </FormControl>
-        <TextField
-          size="small"
-          label="From"
-          type="date"
-          value={fromDate}
-          onChange={(e) => setFromDate(e.target.value)}
-          InputLabelProps={{ shrink: true }}
-          sx={{ minWidth: { xs: '100%', sm: 150 } }}
-        />
-        <TextField
-          size="small"
-          label="To"
-          type="date"
-          value={toDate}
-          onChange={(e) => setToDate(e.target.value)}
-          InputLabelProps={{ shrink: true }}
-          sx={{ minWidth: { xs: '100%', sm: 150 } }}
-        />
+            <TextField
+              size="small"
+              label="Search"
+              placeholder="Material, line, status"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              sx={{ width: { xs: '100%', md: 240 } }}
+            />
+            <FormControl size="small" sx={{ width: { xs: '100%', md: 200 } }}>
+              <InputLabel id="line-filter-label" shrink>
+                Line
+              </InputLabel>
+              <Select<number[]>
+                labelId="line-filter-label"
+                multiple
+                input={<OutlinedInput notched label="Line" />}
+                value={lineFilter}
+                onChange={handleLineFilterChange}
+                renderValue={(selected) => {
+                  if (selected.length === 0) return 'All lines';
+                  return selected
+                    .map((id) => lineOptions.find((l) => l.id === id)?.name ?? String(id))
+                    .join(', ');
+                }}
+              >
+                {lineOptions.map((line) => (
+                  <MenuItem key={line.id} value={line.id}>
+                    {line.name}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <FormControl size="small" sx={{ width: { xs: '100%', md: 180 } }}>
+              <InputLabel id="status-filter-label" shrink>
+                Status
+              </InputLabel>
+              <Select<RequestLineStatus[]>
+                labelId="status-filter-label"
+                multiple
+                input={<OutlinedInput notched label="Status" />}
+                value={statusFilter}
+                onChange={handleStatusFilterChange}
+                renderValue={(selected) => {
+                  if (selected.length === 0) return 'All status';
+                  return selected
+                    .map((st) => STATUS_FILTERS.find((f) => f.value === st)?.label ?? st)
+                    .join(', ');
+                }}
+              >
+                {STATUS_FILTERS.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    {option.label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+            <TextField
+              size="small"
+              label="From"
+              type="date"
+              value={fromDate}
+              onChange={(e) => setFromDate(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+              sx={{ width: { xs: '100%', md: 160 } }}
+            />
+            <TextField
+              size="small"
+              label="To"
+              type="date"
+              value={toDate}
+              onChange={(e) => setToDate(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+              sx={{ width: { xs: '100%', md: 160 } }}
+            />
+            {hasActiveFilters && (
+              <Button
+                variant="outlined"
+                color="primary"
+                onClick={clearFilters}
+                sx={{ width: { xs: '100%', md: 'auto' } }}
+              >
+                Clear filters
+              </Button>
+            )}
+          </Stack>
+        </Paper>
       </Box>
 
       {requestsQuery.isError && (
         <Alert severity="error">
           {apiErrorMessage(requestsQuery.error, 'Failed to load your requests.')}
+        </Alert>
+      )}
+
+      {missingLineIds.length > 0 && (
+        <Alert severity="warning">
+          Some requests belong to lines that are currently inactive or not assigned to your user:
+          {' '}
+          <Tooltip title="These rows are historical and still valid; only the line catalog visibility changed.">
+            <span>{missingLineIds.map((id) => `Line ${id}`).join(', ')}</span>
+          </Tooltip>
         </Alert>
       )}
 
@@ -436,14 +530,14 @@ export function ProductionRequests() {
         ) : rows.length === 0 ? (
           <Box sx={{ py: 6, textAlign: 'center' }}>
             <Typography color="text.secondary">
-              {lineFilter.length === 0 && statusFilter.length === 0 && !fromDate && !toDate
+              {lineFilter.length === 0 && statusFilter.length === 0 && !fromDate && !toDate && !search
                 ? 'You have no requests yet.'
                 : 'No request lines match this filter.'}
             </Typography>
           </Box>
         ) : isMobile ? (
           <Stack spacing={1.5} sx={{ p: 1.5 }}>
-            {rows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, hasAnyReturn, updateKeys }) => {
+            {pagedRows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, hasAnyReturn, updateKeys }) => {
               const chip = STATUS_CHIP[line.status];
               const isRowPending = pendingLineId === line.id;
               const canReturn = line.qty_fed > 0 && !hasAnyReturn;
@@ -544,7 +638,7 @@ export function ProductionRequests() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn, updateKeys }) => {
+                {pagedRows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn, updateKeys }) => {
                   const chip = STATUS_CHIP[line.status];
                   const isRowPending = pendingLineId === line.id;
                   const canReturn = line.qty_fed > 0 && !hasAnyReturn;
@@ -670,6 +764,22 @@ export function ProductionRequests() {
               </TableBody>
             </Table>
           </TableContainer>
+        )}
+
+        {rows.length > 0 && (
+          <TablePagination
+            component="div"
+            count={rows.length}
+            page={page}
+            onPageChange={(_, newPage) => setPage(newPage)}
+            rowsPerPage={rowsPerPage}
+            onRowsPerPageChange={(event) => {
+              const next = Number(event.target.value);
+              setRowsPerPage(next);
+              setPage(0);
+            }}
+            rowsPerPageOptions={[10, 25, 50]}
+          />
         )}
       </Paper>
 
