@@ -550,6 +550,22 @@ def run_lt10_import(
         rows = upsert_stock(db.connection(), df)
     except ValueError as exc:
         _fail(db, "lt10", source_file, str(exc), user_id)
+    except Exception as exc:  # noqa: BLE001 - surface the real unexpected failure
+        db.rollback()
+        log_import(
+            db,
+            import_type="lt10",
+            source_file=source_file,
+            rows_loaded=0,
+            status="FAILED",
+            message=str(exc),
+            imported_by=user_id,
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"LT10 import failed: {exc}",
+        ) from exc
 
     materials = int(df["material_code"].nunique())
     message = f"{materials} materials, {rows} stock rows updated"
