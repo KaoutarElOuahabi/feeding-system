@@ -47,6 +47,7 @@ import DragIndicatorIcon from '@mui/icons-material/DragIndicator';
 import PlaylistAddCheckIcon from '@mui/icons-material/PlaylistAddCheck';
 import SendIcon from '@mui/icons-material/Send';
 import BlockIcon from '@mui/icons-material/Block';
+import ContentCopyIcon from '@mui/icons-material/ContentCopy';
 import axios from 'axios';
 
 import { apiClient } from '../api/client';
@@ -437,6 +438,15 @@ export function ProductionNew() {
     setSelected([]);
   }
 
+  async function copyPartNumber(partNumber: string) {
+    try {
+      await navigator.clipboard.writeText(partNumber);
+      setToast({ msg: `Copied PN: ${partNumber}`, severity: 'success' });
+    } catch {
+      setToast({ msg: 'Copy failed. Please copy manually.', severity: 'warning' });
+    }
+  }
+
   function addMaterial(material: PartMaterialPlan) {
     if (material.qty_weekly_remaining <= 0) return; // weekly limit reached
     const unlimited = material.qty_weekly_remaining >= UNPLANNED_REMAINING;
@@ -636,14 +646,34 @@ export function ProductionNew() {
                   .filter((p) => p.planned_today)
                   .map((part) => (
                     <MenuItem key={part.id} value={part.id}>
-                      <Chip
-                        size="small"
-                        color="success"
-                        label="Planned"
-                        sx={{ mr: 1, height: 20 }}
-                      />
-                      {part.part_number}
-                      {part.description ? ` — ${part.description}` : ''}
+                      <Box sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1 }}>
+                        <Chip
+                          size="small"
+                          color="success"
+                          label="Planned"
+                          sx={{ height: 20 }}
+                        />
+                        <Typography
+                          variant="body2"
+                          sx={{ flexGrow: 1, userSelect: 'text' }}
+                        >
+                          {part.part_number}
+                          {part.description ? ` — ${part.description}` : ''}
+                        </Typography>
+                        <Tooltip title={`Copy ${part.part_number}`}>
+                          <IconButton
+                            size="small"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void copyPartNumber(part.part_number);
+                            }}
+                            aria-label={`copy ${part.part_number}`}
+                          >
+                            <ContentCopyIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </Box>
                     </MenuItem>
                   ))}
                 {(partsQuery.data ?? []).filter((p) => !p.planned_today).length > 0 && (
@@ -653,14 +683,34 @@ export function ProductionNew() {
                   .filter((p) => !p.planned_today)
                   .map((part) => (
                     <MenuItem key={part.id} value={part.id}>
-                      <Chip
-                        size="small"
-                        variant="outlined"
-                        label="Unplanned"
-                        sx={{ mr: 1, height: 20 }}
-                      />
-                      {part.part_number}
-                      {part.description ? ` — ${part.description}` : ''}
+                      <Box sx={{ width: '100%', display: 'flex', alignItems: 'center', gap: 1 }}>
+                        <Chip
+                          size="small"
+                          variant="outlined"
+                          label="Unplanned"
+                          sx={{ height: 20 }}
+                        />
+                        <Typography
+                          variant="body2"
+                          sx={{ flexGrow: 1, userSelect: 'text' }}
+                        >
+                          {part.part_number}
+                          {part.description ? ` — ${part.description}` : ''}
+                        </Typography>
+                        <Tooltip title={`Copy ${part.part_number}`}>
+                          <IconButton
+                            size="small"
+                            onMouseDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void copyPartNumber(part.part_number);
+                            }}
+                            aria-label={`copy ${part.part_number}`}
+                          >
+                            <ContentCopyIcon fontSize="small" />
+                          </IconButton>
+                        </Tooltip>
+                      </Box>
                     </MenuItem>
                   ))}
               </Select>
