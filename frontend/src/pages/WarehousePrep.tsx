@@ -705,7 +705,14 @@ export function WarehousePrep() {
                           </Typography>
                         </TableCell>
                         <TableCell>
-                          <Chip size="small" label={chip.label} color={chip.color} />
+                          <Stack direction="row" spacing={0.8} alignItems="center" useFlexGap flexWrap="wrap">
+                            <Chip size="small" label={chip.label} color={chip.color} />
+                            {item.received_at && (
+                              <Tooltip title={`Destination confirmed at ${formatTimestamp(item.received_at)}`}>
+                                <Chip size="small" color="success" variant="outlined" label="Destination confirmed" />
+                              </Tooltip>
+                            )}
+                          </Stack>
                         </TableCell>
                         <TableCell>
                           <Typography variant="body2">{item.requested_by_name}</Typography>

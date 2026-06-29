@@ -43,3 +43,18 @@ class PlanImportStatus(BaseModel):
     rows_loaded: int | None
     message: str | None
     source_file: str | None
+
+
+class MaterialCatalogHealth(BaseModel):
+    total_materials: int
+    missing_descriptions: int
+    missing_uom: int
+    references_in_operations: int
+    missing_in_catalog: int
+    last_import_at: datetime | None
+
+
+class MaterialCatalogRebuildResult(BaseModel):
+    created: int
+    updated_from_history: int
+    total_references_seen: int

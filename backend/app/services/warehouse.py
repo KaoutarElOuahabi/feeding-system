@@ -169,7 +169,9 @@ def get_queue(
             Request.created_at.label("requested_at"),
             User.full_name.label("requested_by_name"),
             User.personnel_id.label("requested_by_personnel_id"),
+            User.role.label("requested_by_role"),
             RequestLine.status.label("status"),
+            RequestLine.received_at.label("received_at"),
             Request.is_planned.label("is_planned"),
             Request.unplanned_status.label("unplanned_status"),
             Request.approved_at.label("approved_at"),
@@ -243,7 +245,9 @@ def get_queue(
             requested_at=row.requested_at,
             requested_by_name=row.requested_by_name,
             requested_by_personnel_id=row.requested_by_personnel_id,
+            requested_by_role=row.requested_by_role,
             status=row.status,
+            received_at=row.received_at,
             is_planned=row.is_planned,
             unplanned_status=row.unplanned_status,
             approved_at=row.approved_at,
@@ -375,6 +379,7 @@ def get_return_lines(db: Session, status_filter: str = "PENDING") -> list[Wareho
             User.full_name.label("requested_by_name"),
             User.personnel_id.label("requested_by_personnel_id"),
             RequestLine.status.label("status"),
+            RequestLine.received_at.label("received_at"),
             Request.is_planned.label("is_planned"),
             Request.unplanned_status.label("unplanned_status"),
             Request.approved_at.label("approved_at"),
@@ -429,6 +434,7 @@ def get_return_lines(db: Session, status_filter: str = "PENDING") -> list[Wareho
             requested_by_name=row.requested_by_name,
             requested_by_personnel_id=row.requested_by_personnel_id,
             status=row.status,
+            received_at=row.received_at,
             is_planned=row.is_planned,
             unplanned_status=row.unplanned_status,
             approved_at=row.approved_at,
@@ -573,7 +579,6 @@ def scan_hu(
             qty_fed=RequestLine.qty_fed + scan_qty,
             prepared_by=user_id,
             storage_unit=storage_bin,
-            prepared_at=now,
             status=case(
                 (RequestLine.status == RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS),
                 else_=RequestLine.status,
@@ -663,7 +668,6 @@ def add_manual_box(
         .values(
             qty_fed=RequestLine.qty_fed + scan_qty,
             prepared_by=user.id,
-            prepared_at=now,
             status=case(
                 (RequestLine.status == RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS),
                 else_=RequestLine.status,
@@ -787,6 +791,8 @@ def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
             "Scan at least one HU box first.",
         )
     line.status = RequestLineStatus.DONE
+    line.prepared_by = user.id
+    line.prepared_at = _utcnow_naive()
     _freeze_feed_history(db, line, user)
     db.commit()
     db.refresh(line)
@@ -1106,6 +1112,7 @@ def get_history(
             User.full_name.label("requested_by_name"),
             User.personnel_id.label("requested_by_personnel_id"),
             Request.created_at.label("requested_at"),
+            RequestLine.received_at.label("received_at"),
             RequestLine.status.label("status"),
             Request.is_planned.label("is_planned"),
         )
@@ -1179,6 +1186,7 @@ def get_history(
                 batches=sorted(batches.get(r.request_line_id, set()), key=_fifo_key),
                 requested_at=r.requested_at,
                 fed_at=fed_at,
+                received_at=r.received_at,
                 time_taken_seconds=taken,
                 result=verdict,
                 status=r.status,
@@ -1367,6 +1375,10 @@ def confirm_return(db: Session, request_line_id: int, user: User) -> dict:
     line.qty_fed = Decimal("0")
     line.prepared_by = user.id
     line.prepared_at = now
+
+    source_line = db.get(RequestLine, req.source_request_line_id)
+    if source_line is not None and source_line.received_at is None:
+        source_line.received_at = now
 
     db.add(
         Scan(

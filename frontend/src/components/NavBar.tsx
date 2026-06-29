@@ -42,6 +42,10 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'New Request', path: '/app/production/new' },
     { label: 'My Requests', path: '/app/production/requests' },
   ],
+  preparer: [
+    { label: 'Demand', path: '/app/preparation/demand' },
+    { label: 'My Requests', path: '/app/production/requests' },
+  ],
   logistics: [
     { label: 'Queue', path: '/app/board' },
     { label: 'Needs Approval', path: '/app/unplanned' },
@@ -57,7 +61,9 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   ],
   planner: [],
   manager: [],
-  admin: [{ label: 'Users', path: '/app/admin/users' }],
+  admin: [
+    { label: 'Users', path: '/app/admin/users' },
+  ],
 };
 
 function initials(name: string): string {
@@ -115,7 +121,7 @@ export function NavBar() {
   // - warehouse progress on lines (IN_PROGRESS / DONE)
   const tlUpdatesQuery = useQuery({
     queryKey: ['team-leader-interactions-count'],
-    enabled: user?.role === 'team_leader',
+    enabled: user?.role === 'team_leader' || user?.role === 'preparer',
     refetchInterval: UNPLANNED_REFRESH_MS,
     refetchIntervalInBackground: true,
     queryFn: async () => {
@@ -125,7 +131,7 @@ export function NavBar() {
   });
   const teamLeaderUpdateKeys = tlUpdatesQuery.data ?? [];
   const teamLeaderUpdatesCount = useMemo(() => {
-    if (user?.role !== 'team_leader' || !user.personnel_id) return 0;
+    if ((user?.role !== 'team_leader' && user?.role !== 'preparer') || !user.personnel_id) return 0;
     const seen = loadSeenTeamLeaderUpdateKeys(user.personnel_id);
     return teamLeaderUpdateKeys.filter((k) => !seen.has(k)).length;
   }, [teamLeaderUpdateKeys, user?.role, user?.personnel_id]);
@@ -135,7 +141,7 @@ export function NavBar() {
       ? unplannedCount
       : user?.role === 'procurement' || user?.role === 'admin'
         ? pendingApprovalsCount
-        : user?.role === 'team_leader'
+        : user?.role === 'team_leader' || user?.role === 'preparer'
           ? teamLeaderUpdatesCount
           : 0;
 
@@ -144,7 +150,7 @@ export function NavBar() {
       ? 'unplanned requests need attention'
       : user?.role === 'procurement' || user?.role === 'admin'
         ? 'unplanned requests waiting approval'
-        : user?.role === 'team_leader'
+        : user?.role === 'team_leader' || user?.role === 'preparer'
             ? 'request interactions updated today'
           : 'updates available';
 

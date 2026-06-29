@@ -8,7 +8,15 @@ the plan but do not have dedicated screens yet — they land on the generic home
 
 # Every role the system recognises (stored value -> see frontend for display label).
 ROLES: frozenset[str] = frozenset(
-    {"team_leader", "logistics", "procurement", "planner", "manager", "admin"}
+    {
+        "team_leader",
+        "preparer",
+        "logistics",
+        "procurement",
+        "planner",
+        "manager",
+        "admin",
+    }
 )
 
 # Roles a person may request when signing up themselves. Admin is never

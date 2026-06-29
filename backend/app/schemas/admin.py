@@ -80,6 +80,11 @@ class UserLinesUpdate(BaseModel):
     line_ids: list[int] = Field(default_factory=list)
 
 
+class ProductionLineCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    is_active: bool = True
+
+
 class WeeklyAdjustmentSet(BaseModel):
     """Manually freeze or release a PN+material for the current week."""
 

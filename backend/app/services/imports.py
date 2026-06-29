@@ -22,8 +22,18 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.dates import week_start
 from app.models.stock import StockImportLog
+from app.models.feed_history import FeedHistory
+from app.models.master_data import Bom, DailyPlan, Material
+from app.models.procurement import ProcurementRequest
+from app.models.requests import RequestLine
+from app.models.stock import Stock
 from app.models.users import User
-from app.schemas.imports import ImportLogRead, ImportResult
+from app.schemas.imports import (
+    ImportLogRead,
+    ImportResult,
+    MaterialCatalogHealth,
+    MaterialCatalogRebuildResult,
+)
 
 logger = structlog.get_logger()
 
@@ -39,8 +49,9 @@ LT10_COLUMNS = [
     "Base Unit of Measure",
     "Batch",
 ]
-# Blocked / audit / quarantine / transit storage types we never feed from.
-EXCLUDE_STORAGE_TYPES = {"981", "985", "986", "995", "999", "TMP"}
+# Historical note: we used to drop some storage types at import-time.
+# For master-data completeness and reference discoverability, LT10 import now
+# keeps all positive-quantity rows regardless of storage type.
 
 # --- Weekly plan ------------------------------------------------------------
 PLAN_SHEET = "ROH Planning"
@@ -112,8 +123,6 @@ def read_lt10(filepath: str) -> pd.DataFrame:
     df = df[df["material_code"].str.len() > 0]
     df = df[~df["material_code"].isin({"nan", "0", ""})]
     df = df[df["quantity"] > 0]
-    df = df[~df["storage_type"].isin(EXCLUDE_STORAGE_TYPES)]
-
     if df.empty:
         raise ValueError(
             "No usable stock rows found after cleaning (check the file's columns "
@@ -167,36 +176,17 @@ def upsert_stock(conn: Connection, df: pd.DataFrame) -> int:
         working["batch"].replace("", None).where(working["batch"].notna(), None)
     )
 
-    # If the same HU+material has a real batch row in this import, ignore the
-    # empty-batch sibling so we never create a second duplicate row.
-    real_keys = {
-        (r.hu, r.material_code)
-        for r in working.itertuples(index=False)
-        if r.batch_key is not None
-    }
-    working = working[
-        ~(
-            working["batch_key"].isna()
-            & working.apply(
-                lambda r: (r["hu"], r["material_code"]) in real_keys, axis=1
-            )
-        )
-    ]
-
     qty_agg = (
-        working.groupby(["material_code", "hu", "batch_key"], as_index=False, dropna=False)[
+        working.groupby(
+            ["storage_type", "storage_bin", "material_code", "hu", "batch_key"],
+            as_index=False,
+            dropna=False,
+        )[
             "quantity"
         ].sum()
     )
-    meta = (
-        working.sort_values(["storage_type", "storage_bin"]) 
-        .drop_duplicates(subset=["material_code", "hu", "batch_key"], keep="first")
-        [["material_code", "hu", "batch_key", "storage_type", "storage_bin"]]
-    )
-    agg = qty_agg.merge(meta, on=["material_code", "hu", "batch_key"], how="left")
-
     written = 0
-    for _, row in agg.iterrows():
+    for _, row in qty_agg.iterrows():
         batch_key = row["batch_key"]
         batch_db = "" if pd.isna(batch_key) else str(batch_key)
         conn.execute(
@@ -682,3 +672,112 @@ def import_history(db: Session, limit: int = 50) -> list[ImportLogRead]:
         )
         for log, name in rows
     ]
+
+
+def _operational_material_codes(db: Session) -> set[str]:
+    codes: set[str] = set()
+    sources = [
+        select(Stock.material_code).distinct(),
+        select(DailyPlan.material_code).distinct(),
+        select(Bom.material_code).distinct(),
+        select(RequestLine.material_code).distinct(),
+        select(FeedHistory.material_code).distinct(),
+        select(ProcurementRequest.material_code).distinct(),
+    ]
+    for stmt in sources:
+        codes.update(db.scalars(stmt).all())
+    return {c for c in codes if c}
+
+
+def material_catalog_health(db: Session) -> MaterialCatalogHealth:
+    total_materials = db.scalar(select(text("count(*)")).select_from(Material)) or 0
+    missing_descriptions = (
+        db.scalar(
+            select(text("count(*)")).select_from(Material).where(
+                (Material.description.is_(None)) | (Material.description == "")
+            )
+        )
+        or 0
+    )
+    missing_uom = (
+        db.scalar(
+            select(text("count(*)")).select_from(Material).where(
+                (Material.uom.is_(None)) | (Material.uom == "")
+            )
+        )
+        or 0
+    )
+
+    operation_codes = _operational_material_codes(db)
+    catalog_codes = set(db.scalars(select(Material.material_code)).all())
+    missing_in_catalog = len(operation_codes - catalog_codes)
+
+    last_import_at = db.scalar(
+        select(StockImportLog.imported_at)
+        .where(StockImportLog.status == "OK")
+        .order_by(StockImportLog.imported_at.desc(), StockImportLog.id.desc())
+        .limit(1)
+    )
+
+    return MaterialCatalogHealth(
+        total_materials=int(total_materials),
+        missing_descriptions=int(missing_descriptions),
+        missing_uom=int(missing_uom),
+        references_in_operations=len(operation_codes),
+        missing_in_catalog=missing_in_catalog,
+        last_import_at=last_import_at,
+    )
+
+
+def rebuild_material_catalog(db: Session) -> MaterialCatalogRebuildResult:
+    operation_codes = _operational_material_codes(db)
+    if not operation_codes:
+        return MaterialCatalogRebuildResult(
+            created=0,
+            updated_from_history=0,
+            total_references_seen=0,
+        )
+
+    history_rows = db.execute(
+        select(FeedHistory.material_code, FeedHistory.material_desc, FeedHistory.uom)
+        .where(FeedHistory.material_code.in_(operation_codes))
+        .order_by(FeedHistory.fed_at.desc())
+    ).all()
+    history_map: dict[str, tuple[str | None, str | None]] = {}
+    for row in history_rows:
+        if row.material_code not in history_map:
+            history_map[row.material_code] = (row.material_desc, row.uom)
+
+    existing = {
+        m.material_code: m
+        for m in db.scalars(
+            select(Material).where(Material.material_code.in_(operation_codes))
+        ).all()
+    }
+
+    created = 0
+    updated = 0
+    for code in sorted(operation_codes):
+        hist_desc, hist_uom = history_map.get(code, (None, None))
+        current = existing.get(code)
+        if current is None:
+            db.add(Material(material_code=code, description=hist_desc, uom=hist_uom))
+            created += 1
+            continue
+
+        changed = False
+        if (current.description is None or current.description == "") and hist_desc:
+            current.description = hist_desc
+            changed = True
+        if (current.uom is None or current.uom == "") and hist_uom:
+            current.uom = hist_uom
+            changed = True
+        if changed:
+            updated += 1
+
+    db.commit()
+    return MaterialCatalogRebuildResult(
+        created=created,
+        updated_from_history=updated,
+        total_references_seen=len(operation_codes),
+    )

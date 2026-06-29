@@ -35,6 +35,7 @@ import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import CancelIcon from '@mui/icons-material/Cancel';
 import UndoIcon from '@mui/icons-material/Undo';
 import ArrowBackIcon from '@mui/icons-material/ArrowBack';
+import CheckCircleOutlineIcon from '@mui/icons-material/CheckCircleOutline';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
@@ -69,8 +70,13 @@ const STATUS_CHIP: Record<RequestLineStatus, { label: string; color: ChipProps['
 };
 
 interface Row {
+  requestId: number;
+  requestLineId: number;
   line: RequestLine;
   requestedAt: string;
+  whDoneAt: string | null;
+  receivedAt: string | null;
+  receivedQty: number;
   productionLineId: number;
   productionLineName: string;
   isPlanned: boolean;
@@ -138,6 +144,7 @@ function lineDisplayName(lineId: number, lineNameById: Map<number, string>): str
 
 export function ProductionRequests() {
   const { user } = useAuth();
+  const isPreparer = user?.role === 'preparer';
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const queryClient = useQueryClient();
@@ -242,8 +249,13 @@ export function ProductionRequests() {
       if (request.is_return) continue;
       for (const line of request.lines) {
         result.push({
+          requestId: request.id,
+          requestLineId: line.id,
           line,
           requestedAt: request.created_at,
+          whDoneAt: line.prepared_at,
+          receivedAt: line.received_at,
+          receivedQty: line.received_at ? line.qty_fed : 0,
           productionLineId: request.production_line_id,
           productionLineName: lineDisplayName(request.production_line_id, lineNameById),
           isPlanned: request.is_planned,
@@ -281,6 +293,14 @@ export function ProductionRequests() {
     const start = page * rowsPerPage;
     return rows.slice(start, start + rowsPerPage);
   }, [rows, page, rowsPerPage]);
+
+  const receivedSummary = useMemo(() => {
+    const receivedRows = rows.filter((row) => row.receivedAt != null);
+    return {
+      qty: receivedRows.reduce((sum, row) => sum + row.receivedQty, 0),
+      count: receivedRows.length,
+    };
+  }, [rows]);
 
   const seenKeys = useMemo(() => {
     if (!user?.personnel_id) return new Set<string>();
@@ -334,6 +354,20 @@ export function ProductionRequests() {
     },
     onError: (error) => {
       setToast({ msg: apiErrorMessage(error, 'Failed to submit return request.'), severity: 'error' });
+    },
+  });
+
+  const receiveMutation = useMutation({
+    mutationFn: async (lineId: number) => {
+      const { data } = await apiClient.patch<RequestLine>(`/request-lines/${lineId}/receive`);
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Receipt confirmed.', severity: 'success' });
+      queryClient.invalidateQueries({ queryKey: ['my-requests'] });
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to confirm receipt.'), severity: 'error' });
     },
   });
 
@@ -399,7 +433,7 @@ export function ProductionRequests() {
             My Requests
           </Typography>
           <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.25 }}>
-            Team Leader dashboard • {new Date().toLocaleDateString()}
+            Requester dashboard • {new Date().toLocaleDateString()}
           </Typography>
           <Typography color="text.secondary" sx={{ fontSize: 12, mt: 0.5 }}>
             Track request status and return progress.
@@ -421,35 +455,37 @@ export function ProductionRequests() {
             <TextField
               size="small"
               label="Search"
-              placeholder="Material, line, status"
+              placeholder={isPreparer ? 'Material, status' : 'Material, line, status'}
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               sx={{ width: { xs: '100%', md: 240 } }}
             />
-            <FormControl size="small" sx={{ width: { xs: '100%', md: 200 } }}>
-              <InputLabel id="line-filter-label" shrink>
-                Line
-              </InputLabel>
-              <Select<number[]>
-                labelId="line-filter-label"
-                multiple
-                input={<OutlinedInput notched label="Line" />}
-                value={lineFilter}
-                onChange={handleLineFilterChange}
-                renderValue={(selected) => {
-                  if (selected.length === 0) return 'All lines';
-                  return selected
-                    .map((id) => lineOptions.find((l) => l.id === id)?.name ?? String(id))
-                    .join(', ');
-                }}
-              >
-                {lineOptions.map((line) => (
-                  <MenuItem key={line.id} value={line.id}>
-                    {line.name}
-                  </MenuItem>
-                ))}
-              </Select>
-            </FormControl>
+            {!isPreparer && (
+              <FormControl size="small" sx={{ width: { xs: '100%', md: 200 } }}>
+                <InputLabel id="line-filter-label" shrink>
+                  Line
+                </InputLabel>
+                <Select<number[]>
+                  labelId="line-filter-label"
+                  multiple
+                  input={<OutlinedInput notched label="Line" />}
+                  value={lineFilter}
+                  onChange={handleLineFilterChange}
+                  renderValue={(selected) => {
+                    if (selected.length === 0) return 'All lines';
+                    return selected
+                      .map((id) => lineOptions.find((l) => l.id === id)?.name ?? String(id))
+                      .join(', ');
+                  }}
+                >
+                  {lineOptions.map((line) => (
+                    <MenuItem key={line.id} value={line.id}>
+                      {line.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            )}
             <FormControl size="small" sx={{ width: { xs: '100%', md: 180 } }}>
               <InputLabel id="status-filter-label" shrink>
                 Status
@@ -504,6 +540,13 @@ export function ProductionRequests() {
             )}
           </Stack>
         </Paper>
+
+        {isPreparer && (
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} sx={{ mt: 2 }}>
+            <Chip color="success" label={`Received qty: ${receivedSummary.qty}`} variant="outlined" />
+            <Chip color="info" label={`Received items: ${receivedSummary.count}`} variant="outlined" />
+          </Stack>
+        )}
       </Box>
 
       {requestsQuery.isError && (
@@ -512,7 +555,7 @@ export function ProductionRequests() {
         </Alert>
       )}
 
-      {missingLineIds.length > 0 && (
+      {!isPreparer && missingLineIds.length > 0 && (
         <Alert severity="warning">
           Some requests belong to lines that are currently inactive or not assigned to your user:
           {' '}
@@ -537,10 +580,11 @@ export function ProductionRequests() {
           </Box>
         ) : isMobile ? (
           <Stack spacing={1.5} sx={{ p: 1.5 }}>
-            {pagedRows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, hasAnyReturn, updateKeys }) => {
+            {pagedRows.map(({ requestId, requestLineId, line, requestedAt, whDoneAt, receivedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn, updateKeys }) => {
               const chip = STATUS_CHIP[line.status];
               const isRowPending = pendingLineId === line.id;
               const canReturn = line.qty_fed > 0 && !hasAnyReturn;
+              const canConfirmReceipt = line.status === 'DONE' && line.received_at == null;
               const isRowNew = updateKeys.some((k) => unseenKeys.has(k));
 
               let planBText = '';
@@ -570,7 +614,10 @@ export function ProductionRequests() {
                     <Typography variant="body1" sx={{ fontWeight: 600 }}>
                       {line.material_code}
                     </Typography>
-                    <Typography variant="body2">Line: {productionLineName}</Typography>
+                    {isPreparer && (
+                      <Typography variant="body2">Request #{requestId} · Item #{requestLineId}</Typography>
+                    )}
+                    {!isPreparer && <Typography variant="body2">Line: {productionLineName}</Typography>}
                     <Stack direction="row" spacing={1.5}>
                       <Typography variant="body2">Qty {formatQty(line.quantity, line.uom)}</Typography>
                       <Typography variant="body2">Fed {formatQty(line.qty_fed, line.uom)}</Typography>
@@ -587,6 +634,25 @@ export function ProductionRequests() {
                     <Typography variant="body2" color="text.secondary">
                       {formatTimestamp(requestedAt)}
                     </Typography>
+                    {isPreparer && (
+                      <Typography variant="body2" color="text.secondary">
+                        WH done: {whDoneAt ? formatTimestamp(whDoneAt) : '-'}
+                      </Typography>
+                    )}
+                    {isPreparer && (
+                      <Typography variant="body2" color="text.secondary">
+                        Received: {receivedAt ? formatTimestamp(receivedAt) : '-'}
+                      </Typography>
+                    )}
+                    {isPreparer && returnStrip && (
+                      <Typography variant="body2" color={returnStrip.status === 'CANCELLED' ? 'error.main' : 'text.secondary'}>
+                        {returnStrip.status === 'DONE'
+                          ? `Return confirmed · ${formatQty(returnStrip.qty, line.uom)}`
+                          : returnStrip.status === 'CANCELLED'
+                            ? `Return rejected${returnStrip.rejectedReason ? ` · ${returnStrip.rejectedReason}` : ''}`
+                            : `Return pending · ${formatQty(returnStrip.qty, line.uom)}`}
+                      </Typography>
+                    )}
                     <Stack direction="row" spacing={1} justifyContent="flex-end">
                       {line.status === 'SENT' && (
                         <Button
@@ -617,6 +683,21 @@ export function ProductionRequests() {
                           <ArrowBackIcon fontSize="small" />
                         </Button>
                       )}
+                      {canConfirmReceipt && (
+                        <Button
+                          size="small"
+                          color="success"
+                          variant="contained"
+                          disabled={receiveMutation.isPending}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            receiveMutation.mutate(line.id);
+                          }}
+                          sx={{ minWidth: 44, px: 1 }}
+                        >
+                          <CheckCircleOutlineIcon fontSize="small" />
+                        </Button>
+                      )}
                     </Stack>
                   </Stack>
                 </Paper>
@@ -628,20 +709,25 @@ export function ProductionRequests() {
             <Table>
               <TableHead>
                 <TableRow>
-                  <TableCell>Line</TableCell>
+                  {isPreparer && <TableCell>Request / Item</TableCell>}
+                  {!isPreparer && <TableCell>Line</TableCell>}
                   <TableCell>Material</TableCell>
                   <TableCell align="right">Quantity</TableCell>
                   <TableCell align="right">Fed</TableCell>
                   <TableCell>Status</TableCell>
                   <TableCell>Requested At</TableCell>
+                  {isPreparer && <TableCell>WH Done At</TableCell>}
+                  {isPreparer && <TableCell>Received At</TableCell>}
+                  {isPreparer && <TableCell>Return</TableCell>}
                   <TableCell align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
-                {pagedRows.map(({ line, requestedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn, updateKeys }) => {
+                {pagedRows.map(({ requestId, requestLineId, line, requestedAt, whDoneAt, receivedAt, productionLineName, isPlanned, unplannedStatus, rejectedReason, returnStrip, hasAnyReturn, updateKeys }) => {
                   const chip = STATUS_CHIP[line.status];
                   const isRowPending = pendingLineId === line.id;
                   const canReturn = line.qty_fed > 0 && !hasAnyReturn;
+                  const canConfirmReceipt = line.status === 'DONE' && line.received_at == null;
                   const isRowNew = updateKeys.some((k) => unseenKeys.has(k));
 
                   let planBText = '';
@@ -690,7 +776,14 @@ export function ProductionRequests() {
                           : undefined
                       }
                     >
-                      <TableCell>{productionLineName}</TableCell>
+                      {isPreparer && (
+                        <TableCell>
+                          <Typography variant="body2" sx={{ fontWeight: 600 }}>
+                            #{requestId} / I#{requestLineId}
+                          </Typography>
+                        </TableCell>
+                      )}
+                      {!isPreparer && <TableCell>{productionLineName}</TableCell>}
                       <TableCell>
                         <Typography>{line.material_code}</Typography>
                         {!isPlanned && (
@@ -705,6 +798,7 @@ export function ProductionRequests() {
                         <Stack direction="row" spacing={1} alignItems="center">
                           <Chip size="small" label={chip.label} color={chip.color} />
                           {isRowNew && <Chip size="small" color="warning" variant="outlined" label="New" />}
+                          {line.received_at && <Chip size="small" color="success" variant="outlined" label="Received" />}
                         </Stack>
                         {returnStripText && (
                           <Box
@@ -725,6 +819,31 @@ export function ProductionRequests() {
                         )}
                       </TableCell>
                       <TableCell>{formatTimestamp(requestedAt)}</TableCell>
+                      {isPreparer && <TableCell>{whDoneAt ? formatTimestamp(whDoneAt) : '-'}</TableCell>}
+                      {isPreparer && (
+                        <TableCell>
+                          {receivedAt ? (
+                            <Chip size="small" color="success" variant="outlined" label={formatTimestamp(receivedAt)} />
+                          ) : (
+                            '-'
+                          )}
+                        </TableCell>
+                      )}
+                      {isPreparer && (
+                        <TableCell>
+                          {returnStrip ? (
+                            <Typography variant="caption" color={returnStrip.status === 'CANCELLED' ? 'error.main' : 'text.secondary'}>
+                              {returnStrip.status === 'DONE'
+                                ? `Return confirmed · ${formatQty(returnStrip.qty, line.uom)}`
+                                : returnStrip.status === 'CANCELLED'
+                                  ? `Return rejected${returnStrip.rejectedReason ? ` · ${returnStrip.rejectedReason}` : ''}`
+                                  : `Return pending · ${formatQty(returnStrip.qty, line.uom)}`}
+                            </Typography>
+                          ) : (
+                            '-'
+                          )}
+                        </TableCell>
+                      )}
                       <TableCell align="right">
                         <Stack direction="row" spacing={1} justifyContent="flex-end">
                           {line.status === 'SENT' && (
@@ -754,6 +873,21 @@ export function ProductionRequests() {
                               }}
                             >
                               Return
+                            </Button>
+                          )}
+                          {canConfirmReceipt && (
+                            <Button
+                              size="small"
+                              color="success"
+                              variant="contained"
+                              startIcon={<CheckCircleOutlineIcon />}
+                              disabled={receiveMutation.isPending}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                receiveMutation.mutate(line.id);
+                              }}
+                            >
+                              Confirm received
                             </Button>
                           )}
                         </Stack>

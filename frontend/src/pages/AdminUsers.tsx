@@ -88,6 +88,7 @@ export function AdminUsers() {
   // Assign-lines dialog state.
   const [linesTarget, setLinesTarget] = useState<AdminUser | null>(null);
   const [selectedLineIds, setSelectedLineIds] = useState<number[]>([]);
+  const [newLineName, setNewLineName] = useState('');
   const [editTarget, setEditTarget] = useState<AdminUser | null>(null);
   const [editName, setEditName] = useState('');
   const [editPersonnel, setEditPersonnel] = useState('');
@@ -168,6 +169,24 @@ export function AdminUsers() {
       setToast({ msg: apiErrorMessage(error, 'Failed to update lines.'), severity: 'error' }),
   });
 
+  const createLineMutation = useMutation({
+    mutationFn: async (name: string) => {
+      const { data } = await apiClient.post<ProductionLine>('/admin/production-lines', {
+        name,
+        is_active: true,
+      });
+      return data;
+    },
+    onSuccess: (line) => {
+      setToast({ msg: `Line saved: ${line.name}`, severity: 'success' });
+      setNewLineName('');
+      queryClient.invalidateQueries({ queryKey: ['production-lines'] });
+      setSelectedLineIds((prev) => (prev.includes(line.id) ? prev : [...prev, line.id]));
+    },
+    onError: (error) =>
+      setToast({ msg: apiErrorMessage(error, 'Failed to create line.'), severity: 'error' }),
+  });
+
   const resetPasswordMutation = useMutation({
     mutationFn: async (vars: { id: number; new_password: string }) => {
       const { data } = await apiClient.post<AdminUser>(`/admin/users/${vars.id}/reset-password`, {
@@ -236,8 +255,8 @@ export function AdminUsers() {
             Users
           </Typography>
           <Typography color="text.secondary">
-            Approve new signups, manage roles and access, and assign production lines to team
-            leaders.
+                 Approve new signups, manage roles and access, and assign production lines to team
+                 leaders and preparers.
           </Typography>
         </Box>
         <Button
@@ -394,7 +413,7 @@ export function AdminUsers() {
                           />
                         </TableCell>
                         <TableCell sx={{ maxWidth: 260 }}>
-                          {u.role === 'team_leader' ? (
+                          {(u.role === 'team_leader' || u.role === 'preparer') ? (
                             u.lines.length > 0 ? (
                               <Box sx={{ display: 'flex', flexWrap: 'wrap', gap: 0.5 }}>
                                 {u.lines.map((l) => (
@@ -427,7 +446,7 @@ export function AdminUsers() {
                                 Approve
                               </Button>
                             )}
-                            {u.role === 'team_leader' && (
+                            {(u.role === 'team_leader' || u.role === 'preparer') && (
                               <Button
                                 size="small"
                                 variant="outlined"
@@ -790,6 +809,23 @@ export function AdminUsers() {
           Assign lines — {linesTarget?.full_name}
         </Typography>
         <Stack spacing={1}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+            <TextField
+              size="small"
+              label="New line name"
+              placeholder="Prep Diecasting"
+              value={newLineName}
+              onChange={(e) => setNewLineName(e.target.value)}
+              fullWidth
+            />
+            <Button
+              variant="outlined"
+              disabled={createLineMutation.isPending || newLineName.trim() === ''}
+              onClick={() => createLineMutation.mutate(newLineName.trim())}
+            >
+              Add line
+            </Button>
+          </Stack>
           <FormControl fullWidth sx={{ mt: 1 }}>
             <InputLabel id="lines-label">Production lines</InputLabel>
             <Select<number[]>
