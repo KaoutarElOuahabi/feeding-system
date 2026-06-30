@@ -52,6 +52,7 @@ import type {
   RequestLineStatus,
   WarehouseQueueItem,
 } from '../api/types';
+import { useDebounce } from '../lib/useDebounce';
 
 // Configuration
 const REFRESH_INTERVAL_MS = 5_000;
@@ -325,11 +326,15 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
-  const [search, setSearch] = useState('');
+  const [materialSearch, setMaterialSearch] = useState('');
+  const [descriptionSearch, setDescriptionSearch] = useState('');
   const [lineId, setLineId] = useState<number | ''>('');
   const [status, setStatus] = useState<BoardStatus>('OPEN');
   const [source, setSource] = useState<SourceFilter>('ALL');
   const [showFilters, setShowFilters] = useState(!isMobile);
+
+  const debouncedMaterialSearch = useDebounce(materialSearch, 250);
+  const debouncedDescriptionSearch = useDebounce(descriptionSearch, 250);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -360,22 +365,26 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const allRows = useMemo(() => boardQuery.data ?? [], [boardQuery.data]);
 
   const rows = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const materialTerm = debouncedMaterialSearch.trim().toLowerCase();
+    const descriptionTerm = debouncedDescriptionSearch.trim().toLowerCase();
     const filtered = allRows.filter((item) => {
       if (lineId !== '' && item.production_line_id !== lineId) return false;
       if (status !== 'OPEN' && item.status !== status) return false;
       if (source === 'PREPARATION' && item.requested_by_role !== 'preparer') return false;
       if (source === 'TEAM_LEADER' && item.requested_by_role !== 'team_leader') return false;
-      if (term !== '') {
-        const haystack = `${item.material_code} ${item.material_desc ?? ''}`.toLowerCase();
-        if (!haystack.includes(term)) return false;
+      if (materialTerm !== '' && !item.material_code.toLowerCase().includes(materialTerm)) {
+        return false;
+      }
+      if (descriptionTerm !== '') {
+        const desc = (item.material_desc ?? '').toLowerCase();
+        if (!desc.includes(descriptionTerm)) return false;
       }
       return true;
     });
     return filtered
       .map((item) => ({ item, deadline: deadlineMs(item.requested_at) }))
       .sort((a, b) => a.deadline - b.deadline);
-  }, [allRows, search, lineId, status, source]);
+  }, [allRows, debouncedMaterialSearch, debouncedDescriptionSearch, lineId, status, source]);
 
   const lateCount = planned ? rows.filter(({ deadline }) => deadline - now <= 0).length : 0;
   const prepCount = rows.filter(({ item }) => item.requested_by_role === 'preparer').length;
@@ -405,7 +414,12 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
     ? planned ? 'No open requests — all caught up.' : 'No unplanned requests.'
     : 'No requests match the current filters.';
 
-  const activeFilters = (lineId !== '' || search !== '' || source !== 'ALL') ? true : false;
+  const activeFilters =
+    lineId !== '' ||
+    materialSearch.trim() !== '' ||
+    descriptionSearch.trim() !== '' ||
+    source !== 'ALL' ||
+    status !== 'OPEN';
 
   return (
     <Box sx={{ 
@@ -519,21 +533,44 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
         >
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
             <TextField
-              placeholder="Search material code or description…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by material code..."
+              value={materialSearch}
+              onChange={(e) => setMaterialSearch(e.target.value)}
               autoComplete="off"
               size="small"
-              sx={{ flexGrow: 1 }}
+              sx={{ flexGrow: 1, minWidth: { xs: '100%', md: 240 } }}
               InputProps={{
                 startAdornment: (
                   <InputAdornment position="start">
                     <SearchIcon fontSize="small" />
                   </InputAdornment>
                 ),
-                endAdornment: search && (
+                endAdornment: materialSearch && (
                   <InputAdornment position="end">
-                    <IconButton size="small" onClick={() => setSearch('')}>
+                    <IconButton size="small" onClick={() => setMaterialSearch('')}>
+                      <ClearIcon fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ),
+              }}
+            />
+
+            <TextField
+              placeholder="Filter by description..."
+              value={descriptionSearch}
+              onChange={(e) => setDescriptionSearch(e.target.value)}
+              autoComplete="off"
+              size="small"
+              sx={{ flexGrow: 1, minWidth: { xs: '100%', md: 260 } }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" />
+                  </InputAdornment>
+                ),
+                endAdornment: descriptionSearch && (
+                  <InputAdornment position="end">
+                    <IconButton size="small" onClick={() => setDescriptionSearch('')}>
                       <ClearIcon fontSize="small" />
                     </IconButton>
                   </InputAdornment>
@@ -606,8 +643,10 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                 variant="text"
                 color="primary"
                 onClick={() => {
-                  setSearch('');
+                  setMaterialSearch('');
+                  setDescriptionSearch('');
                   setLineId('');
+                  setStatus('OPEN');
                   setSource('ALL');
                 }}
                 startIcon={<ClearIcon />}
@@ -657,7 +696,8 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
             <Button
               variant="outlined"
               onClick={() => {
-                setSearch('');
+                setMaterialSearch('');
+                setDescriptionSearch('');
                 setLineId('');
                 setStatus('OPEN');
                 setSource('ALL');

@@ -504,11 +504,12 @@ def create_preparation_request(
 
     material = db.get(Material, payload.material_code)
     if material is None:
-        # Keep preparation flow resilient when a known reference appears from
-        # operational history but is missing in the catalog table.
-        material = Material(material_code=payload.material_code)
-        db.add(material)
-        db.flush()
+        # Never create master-data references from demand input: unknown codes
+        # must be introduced through controlled imports (LT10 / plan).
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Material reference not found. Add it through LT10 import, then retry.",
+        )
 
     request = Request(
         production_line_id=chosen_line_id,
