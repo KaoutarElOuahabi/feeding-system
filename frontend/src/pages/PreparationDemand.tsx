@@ -127,9 +127,10 @@ export function PreparationDemand() {
   const shownOptions = useMemo(() => options.slice(0, 300), [options]);
   const selectedUom = selectedRef?.uom?.trim() ? selectedRef.uom : null;
   const typedReference = search.trim();
+  const normalizedReference = useMemo(() => normalizeSearchTerm(typedReference), [typedReference]);
   const exactMatch = useMemo(
-    () => options.find((item) => item.material_code.toLowerCase() === typedReference.toLowerCase()) ?? null,
-    [options, typedReference],
+    () => options.find((item) => item.material_code.toLowerCase() === normalizedReference.toLowerCase()) ?? null,
+    [options, normalizedReference],
   );
   const resolvedRef = selectedRef ?? exactMatch;
   const isLoading = initialReferencesQuery.isLoading || referencesQuery.isLoading;
@@ -229,6 +230,10 @@ export function PreparationDemand() {
             }}
             inputValue={search}
             onInputChange={(_, value, reason) => {
+              if (reason === 'reset' && selectedRef) {
+                setSearch(selectedRef.material_code);
+                return;
+              }
               if (reason === 'reset' && !selectedRef && value === '' && search.trim() !== '') {
                 return;
               }
@@ -268,8 +273,9 @@ export function PreparationDemand() {
                 onBlur={() => {
                   const typed = search.trim();
                   if (typed === '') return;
+                  const normalized = normalizeSearchTerm(typed);
                   const match = options.find(
-                    (item) => item.material_code.toLowerCase() === typed.toLowerCase(),
+                    (item) => item.material_code.toLowerCase() === normalized.toLowerCase(),
                   );
                   if (match) {
                     setSelectedRef(match);
