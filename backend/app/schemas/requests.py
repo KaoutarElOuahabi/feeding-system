@@ -25,6 +25,19 @@ class RequestCreate(BaseModel):
     lines: list[RequestLineCreate] = Field(..., min_length=1)
 
 
+class PreparationRequestCreate(BaseModel):
+    production_line_id: int | None = None
+    material_code: str = Field(..., min_length=1, max_length=40)
+    quantity: float = Field(..., gt=0)
+    note: str | None = None
+
+
+class MaterialReferenceRead(BaseModel):
+    material_code: str
+    description: str | None
+    uom: str | None
+
+
 class ReturnRequestCreate(BaseModel):
     qty_to_return: float = Field(..., gt=0)
     cause: str = Field(..., min_length=1, max_length=80)

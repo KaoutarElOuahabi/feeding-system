@@ -22,6 +22,7 @@ from app.schemas.admin import (
     AdminUserCreate,
     AdminUserRead,
     AdminUserUpdate,
+    ProductionLineCreate,
     UserLinesUpdate,
     WeeklyAdjustmentRead,
     WeeklyAdjustmentSet,
@@ -280,6 +281,36 @@ def set_user_lines(
         db.add(UserLine(user_id=user_id, line_id=line_id))
     db.commit()
     return get_user_lines(user_id, db)
+
+
+@router.post(
+    "/production-lines",
+    response_model=ProductionLineRead,
+    status_code=status.HTTP_201_CREATED,
+)
+def create_production_line(
+    payload: ProductionLineCreate,
+    db: Session = Depends(get_db),
+) -> ProductionLine:
+    name = " ".join(payload.name.split())
+    if not name:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Line name cannot be empty")
+
+    existing = db.scalar(
+        select(ProductionLine).where(func.lower(ProductionLine.name) == name.lower())
+    )
+    if existing is not None:
+        if payload.is_active and not existing.is_active:
+            existing.is_active = True
+            db.commit()
+            db.refresh(existing)
+        return existing
+
+    line = ProductionLine(name=name, is_active=payload.is_active)
+    db.add(line)
+    db.commit()
+    db.refresh(line)
+    return line
 
 
 @router.post("/weekly-adjustment", response_model=WeeklyAdjustmentRead)

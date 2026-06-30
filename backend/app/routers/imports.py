@@ -26,6 +26,8 @@ from app.models.users import User
 from app.schemas.imports import (
     ImportLogRead,
     ImportResult,
+    MaterialCatalogHealth,
+    MaterialCatalogRebuildResult,
     PlanImportJob,
     PlanImportStatus,
 )
@@ -145,3 +147,19 @@ def get_import_history(
 ) -> list[ImportLogRead]:
     """Recent plan + LT10 import attempts: file, when, by whom, OK/FAILED."""
     return imports_service.import_history(db)
+
+
+@router.get("/material-catalog/health", response_model=MaterialCatalogHealth)
+def get_material_catalog_health(
+    current_user: User = Depends(require_import),
+    db: Session = Depends(get_db),
+) -> MaterialCatalogHealth:
+    return imports_service.material_catalog_health(db)
+
+
+@router.post("/material-catalog/rebuild", response_model=MaterialCatalogRebuildResult)
+def rebuild_material_catalog(
+    current_user: User = Depends(require_import),
+    db: Session = Depends(get_db),
+) -> MaterialCatalogRebuildResult:
+    return imports_service.rebuild_material_catalog(db)

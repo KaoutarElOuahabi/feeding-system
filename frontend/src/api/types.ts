@@ -1,5 +1,6 @@
 export type Role =
   | 'team_leader'
+  | 'preparer'
   | 'logistics'
   | 'procurement'
   | 'planner'
@@ -220,6 +221,19 @@ export interface ReturnRequestCreate {
   note?: string | null;
 }
 
+export interface PreparationRequestCreate {
+  production_line_id?: number | null;
+  material_code: string;
+  quantity: number;
+  note?: string | null;
+}
+
+export interface MaterialReference {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+}
+
 // ---- Warehouse ----
 
 export interface WarehouseQueueItem {
@@ -242,7 +256,9 @@ export interface WarehouseQueueItem {
   requested_at: string;
   requested_by_name: string; // who raised the request (traceability)
   requested_by_personnel_id: string;
+  requested_by_role: Role | null;
   status: RequestLineStatus;
+  received_at: string | null;
   is_planned: boolean; // false = unplanned request (PN not in this week's plan)
   // Procurement gate for unplanned rows: PENDING (locked), APPROVED (feedable,
   // timer from approved_at), REJECTED (greyed, with reason). Null for planned rows.
@@ -463,6 +479,21 @@ export interface ImportLogRow {
   imported_at: string;
 }
 
+export interface MaterialCatalogHealth {
+  total_materials: number;
+  missing_descriptions: number;
+  missing_uom: number;
+  references_in_operations: number;
+  missing_in_catalog: number;
+  last_import_at: string | null;
+}
+
+export interface MaterialCatalogRebuildResult {
+  created: number;
+  updated_from_history: number;
+  total_references_seen: number;
+}
+
 export interface StockManageRow {
   id: number;
   hu: string;
@@ -563,6 +594,7 @@ export interface HistoryItem {
   batches: string[]; // batch numbers fed
   requested_at: string;
   fed_at: string | null; // time of the last scan (~ when feeding finished)
+  received_at: string | null; // destination acknowledgement timestamp
   time_taken_seconds: number | null; // request -> last scan; null if never fed
   result: 'ON_TIME' | 'LATE' | null;
   status: RequestLineStatus;

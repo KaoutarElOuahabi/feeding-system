@@ -32,7 +32,9 @@ class WarehouseQueueItem(BaseModel):
     # Who raised the request — for traceability and warehouse coordination.
     requested_by_name: str
     requested_by_personnel_id: str
+    requested_by_role: str | None = None
     status: RequestLineStatus
+    received_at: datetime | None = None
     # False = unplanned request (PN not in today's plan): shown only on the
     # warehouse's Unplanned view, never the planned board/queue.
     is_planned: bool = True
@@ -204,6 +206,7 @@ class HistoryItem(BaseModel):
     batches: list[str]  # distinct batch numbers fed, for traceability
     requested_at: datetime
     fed_at: datetime | None  # time of the last scan (~ when feeding finished)
+    received_at: datetime | None  # destination acknowledgement timestamp (requester confirm)
     time_taken_seconds: float | None  # request -> last scan; null if never fed
     result: str | None  # "ON_TIME" | "LATE" | None
     status: RequestLineStatus

@@ -52,6 +52,7 @@ import type {
   RequestLineStatus,
   WarehouseQueueItem,
 } from '../api/types';
+import { useDebounce } from '../lib/useDebounce';
 
 // Configuration
 const REFRESH_INTERVAL_MS = 5_000;
@@ -60,11 +61,52 @@ const LIMIT_MS = 2 * 60 * 60 * 1000;
 const WARN_MS = 30 * 60 * 1000;
 
 type BoardStatus = 'OPEN' | 'SENT' | 'IN_PROGRESS';
+type SourceFilter = 'ALL' | 'PREPARATION' | 'TEAM_LEADER';
 
 const STATUS_FILTERS: { value: BoardStatus; label: string; icon: React.ReactNode }[] = [
   { value: 'OPEN', label: 'All Requests', icon: <FilterListIcon fontSize="small" /> },
   { value: 'SENT', label: 'Sent', icon: <LocalShippingIcon fontSize="small" /> },
   { value: 'IN_PROGRESS', label: 'In Progress', icon: <ScheduleIcon fontSize="small" /> },
+];
+
+function sourceMeta(role: WarehouseQueueItem['requested_by_role']): {
+  label: string;
+  chipColor: 'secondary' | 'info' | 'default';
+  rowBg: string;
+  rowHover: string;
+  border: string;
+} {
+  if (role === 'preparer') {
+    return {
+      label: 'Preparation',
+      chipColor: 'secondary',
+      rowBg: '#FAF5FF',
+      rowHover: '#F3E8FF',
+      border: '#A855F7',
+    };
+  }
+  if (role === 'team_leader') {
+    return {
+      label: 'Team Leader',
+      chipColor: 'info',
+      rowBg: '#EFF6FF',
+      rowHover: '#DBEAFE',
+      border: '#3B82F6',
+    };
+  }
+  return {
+    label: 'Other',
+    chipColor: 'default',
+    rowBg: 'transparent',
+    rowHover: 'action.hover',
+    border: '#CBD5E1',
+  };
+}
+
+const SOURCE_FILTERS: { value: SourceFilter; label: string }[] = [
+  { value: 'ALL', label: 'All Sources' },
+  { value: 'PREPARATION', label: 'Preparation' },
+  { value: 'TEAM_LEADER', label: 'Team Leader' },
 ];
 
 const STATUS_LABEL: Record<RequestLineStatus, { label: string; color: 'info' | 'success' | 'default' | 'warning' }> = {
@@ -284,10 +326,15 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
-  const [search, setSearch] = useState('');
+  const [materialSearch, setMaterialSearch] = useState('');
+  const [descriptionSearch, setDescriptionSearch] = useState('');
   const [lineId, setLineId] = useState<number | ''>('');
   const [status, setStatus] = useState<BoardStatus>('OPEN');
+  const [source, setSource] = useState<SourceFilter>('ALL');
   const [showFilters, setShowFilters] = useState(!isMobile);
+
+  const debouncedMaterialSearch = useDebounce(materialSearch, 250);
+  const debouncedDescriptionSearch = useDebounce(descriptionSearch, 250);
 
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -318,22 +365,30 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const allRows = useMemo(() => boardQuery.data ?? [], [boardQuery.data]);
 
   const rows = useMemo(() => {
-    const term = search.trim().toLowerCase();
+    const materialTerm = debouncedMaterialSearch.trim().toLowerCase();
+    const descriptionTerm = debouncedDescriptionSearch.trim().toLowerCase();
     const filtered = allRows.filter((item) => {
       if (lineId !== '' && item.production_line_id !== lineId) return false;
       if (status !== 'OPEN' && item.status !== status) return false;
-      if (term !== '') {
-        const haystack = `${item.material_code} ${item.material_desc ?? ''}`.toLowerCase();
-        if (!haystack.includes(term)) return false;
+      if (source === 'PREPARATION' && item.requested_by_role !== 'preparer') return false;
+      if (source === 'TEAM_LEADER' && item.requested_by_role !== 'team_leader') return false;
+      if (materialTerm !== '' && !item.material_code.toLowerCase().includes(materialTerm)) {
+        return false;
+      }
+      if (descriptionTerm !== '') {
+        const desc = (item.material_desc ?? '').toLowerCase();
+        if (!desc.includes(descriptionTerm)) return false;
       }
       return true;
     });
     return filtered
       .map((item) => ({ item, deadline: deadlineMs(item.requested_at) }))
       .sort((a, b) => a.deadline - b.deadline);
-  }, [allRows, search, lineId, status]);
+  }, [allRows, debouncedMaterialSearch, debouncedDescriptionSearch, lineId, status, source]);
 
   const lateCount = planned ? rows.filter(({ deadline }) => deadline - now <= 0).length : 0;
+  const prepCount = rows.filter(({ item }) => item.requested_by_role === 'preparer').length;
+  const tlCount = rows.filter(({ item }) => item.requested_by_role === 'team_leader').length;
 
   const markDoneMutation = useMutation({
     mutationFn: async (requestLineId: number) => {
@@ -359,7 +414,12 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
     ? planned ? 'No open requests — all caught up.' : 'No unplanned requests.'
     : 'No requests match the current filters.';
 
-  const activeFilters = (lineId !== '' || search !== '') ? true : false;
+  const activeFilters =
+    lineId !== '' ||
+    materialSearch.trim() !== '' ||
+    descriptionSearch.trim() !== '' ||
+    source !== 'ALL' ||
+    status !== 'OPEN';
 
   return (
     <Box sx={{ 
@@ -413,6 +473,22 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
               }}
             />
           </Tooltip>
+          <Tooltip title="Requests from preparation users">
+            <Chip
+              label={`Prep ${prepCount}`}
+              color="secondary"
+              variant="outlined"
+              sx={{ fontWeight: 600, height: 34, '& .MuiChip-label': { px: 1.5 } }}
+            />
+          </Tooltip>
+          <Tooltip title="Requests from team leaders">
+            <Chip
+              label={`TL ${tlCount}`}
+              color="info"
+              variant="outlined"
+              sx={{ fontWeight: 600, height: 34, '& .MuiChip-label': { px: 1.5 } }}
+            />
+          </Tooltip>
           {planned && (
             <Tooltip title="Late requests">
               <Chip
@@ -457,21 +533,44 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
         >
           <Stack direction={{ xs: 'column', md: 'row' }} spacing={2}>
             <TextField
-              placeholder="Search material code or description…"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Filter by material code..."
+              value={materialSearch}
+              onChange={(e) => setMaterialSearch(e.target.value)}
               autoComplete="off"
               size="small"
-              sx={{ flexGrow: 1 }}
+              sx={{ flexGrow: 1, minWidth: { xs: '100%', md: 240 } }}
               InputProps={{
                 startAdornment: (
                   <InputAdornment position="start">
                     <SearchIcon fontSize="small" />
                   </InputAdornment>
                 ),
-                endAdornment: search && (
+                endAdornment: materialSearch && (
                   <InputAdornment position="end">
-                    <IconButton size="small" onClick={() => setSearch('')}>
+                    <IconButton size="small" onClick={() => setMaterialSearch('')}>
+                      <ClearIcon fontSize="small" />
+                    </IconButton>
+                  </InputAdornment>
+                ),
+              }}
+            />
+
+            <TextField
+              placeholder="Filter by description..."
+              value={descriptionSearch}
+              onChange={(e) => setDescriptionSearch(e.target.value)}
+              autoComplete="off"
+              size="small"
+              sx={{ flexGrow: 1, minWidth: { xs: '100%', md: 260 } }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon fontSize="small" />
+                  </InputAdornment>
+                ),
+                endAdornment: descriptionSearch && (
+                  <InputAdornment position="end">
+                    <IconButton size="small" onClick={() => setDescriptionSearch('')}>
                       <ClearIcon fontSize="small" />
                     </IconButton>
                   </InputAdornment>
@@ -523,13 +622,32 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
               </Select>
             </FormControl>
 
+            <FormControl size="small" sx={{ minWidth: { xs: '100%', md: 190 } }}>
+              <InputLabel id="board-source-label">Source</InputLabel>
+              <Select<SourceFilter>
+                labelId="board-source-label"
+                label="Source"
+                value={source}
+                onChange={(e) => setSource(e.target.value as SourceFilter)}
+              >
+                {SOURCE_FILTERS.map((option) => (
+                  <MenuItem key={option.value} value={option.value}>
+                    {option.label}
+                  </MenuItem>
+                ))}
+              </Select>
+            </FormControl>
+
             {activeFilters && (
               <Button
                 variant="text"
                 color="primary"
                 onClick={() => {
-                  setSearch('');
+                  setMaterialSearch('');
+                  setDescriptionSearch('');
                   setLineId('');
+                  setStatus('OPEN');
+                  setSource('ALL');
                 }}
                 startIcon={<ClearIcon />}
                 sx={{ alignSelf: 'center' }}
@@ -578,9 +696,11 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
             <Button
               variant="outlined"
               onClick={() => {
-                setSearch('');
+                setMaterialSearch('');
+                setDescriptionSearch('');
                 setLineId('');
                 setStatus('OPEN');
+                setSource('ALL');
               }}
               sx={{ mt: 2 }}
             >
@@ -601,10 +721,12 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                 sx={{
                   p: 2,
                   borderRadius: 2,
+                  borderLeft: `4px solid ${sourceMeta(item.requested_by_role).border}`,
+                  bgcolor: sourceMeta(item.requested_by_role).rowBg,
                   cursor: 'pointer',
                   transition: 'all 0.2s',
                   '&:hover': {
-                    bgcolor: 'action.hover',
+                    bgcolor: sourceMeta(item.requested_by_role).rowHover,
                     transform: 'translateY(-2px)',
                     boxShadow: 2,
                   },
@@ -646,7 +768,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                         Line
                       </Typography>
                       <Typography variant="body2" fontWeight={500}>
-                        {item.production_line}
+                        {item.requested_by_role === 'preparer' ? `Prep: ${item.production_line}` : item.production_line}
                       </Typography>
                     </Box>
                     <Box>
@@ -676,6 +798,12 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                     <Typography variant="caption" color="text.secondary">
                       {item.requested_by_name} (ID {item.requested_by_personnel_id})
                     </Typography>
+                    <Chip
+                      size="small"
+                      label={sourceMeta(item.requested_by_role).label}
+                      color={sourceMeta(item.requested_by_role).chipColor}
+                      variant="outlined"
+                    />
                     {canMarkDone && (
                       <Button
                         size="small"
@@ -718,6 +846,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                 }}>
                   {planned && <TableCell sx={{ width: '12%' }}>Timer</TableCell>}
                   <TableCell sx={{ width: '15%' }}>Material</TableCell>
+                  <TableCell sx={{ width: '10%' }}>Source</TableCell>
                   <TableCell sx={{ width: '10%' }}>Line</TableCell>
                   <TableCell sx={{ width: '8%' }}>Part No.</TableCell>
                   <TableCell sx={{ width: '23%' }}>Stock Snapshot</TableCell>
@@ -732,6 +861,7 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                   const remaining = deadline - now;
                   const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
                   const timerStatus = getTimerStatus(remaining);
+                  const src = sourceMeta(item.requested_by_role);
                   
                   const rowColor = planned ? {
                     critical: { bg: '#FEF2F2', hover: '#FEE2E2' },
@@ -746,8 +876,9 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                       onClick={() => openScan(item)}
                       sx={{
                         cursor: 'pointer',
-                        bgcolor: rowColor.bg,
-                        '&:hover': { bgcolor: rowColor.hover },
+                        bgcolor: src.rowBg !== 'transparent' ? src.rowBg : rowColor.bg,
+                        '&:hover': { bgcolor: src.rowBg !== 'transparent' ? src.rowHover : rowColor.hover },
+                        borderLeft: `4px solid ${src.border}`,
                         '& td': { 
                           py: 1.5,
                           borderBottom: '1px solid',
@@ -774,7 +905,16 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                       </TableCell>
                       <TableCell>
                         <Chip
-                          label={item.production_line}
+                          label={src.label}
+                          size="small"
+                          color={src.chipColor}
+                          variant="outlined"
+                          sx={{ fontWeight: 700 }}
+                        />
+                      </TableCell>
+                      <TableCell>
+                        <Chip
+                          label={item.requested_by_role === 'preparer' ? `Prep: ${item.production_line}` : item.production_line}
                           size="small"
                           variant="outlined"
                           sx={{ fontWeight: 500 }}
@@ -798,6 +938,14 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                         <Typography variant="caption" color="text.secondary" noWrap>
                           ID {item.requested_by_personnel_id}
                         </Typography>
+                        <Box sx={{ mt: 0.5 }}>
+                          <Chip
+                            size="small"
+                            label={item.requested_by_role === 'preparer' ? 'Preparation' : item.requested_by_role === 'team_leader' ? 'Team Leader' : 'Other'}
+                            color={item.requested_by_role === 'preparer' ? 'secondary' : item.requested_by_role === 'team_leader' ? 'info' : 'default'}
+                            variant="outlined"
+                          />
+                        </Box>
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2" color="text.secondary">

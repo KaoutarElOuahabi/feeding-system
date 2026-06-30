@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -30,6 +30,7 @@ def _utcnow_naive() -> datetime:
 
 @router.get("", response_model=StockManageList)
 def list_stock(
+    q: str | None = Query(default=None),
     material_code: str | None = Query(default=None),
     hu: str | None = Query(default=None),
     page: int = Query(default=1, ge=1),
@@ -53,6 +54,14 @@ def list_stock(
         .outerjoin(Material, Material.material_code == Stock.material_code)
     )
 
+    if q:
+        pattern = f"%{q.strip()}%"
+        stmt = stmt.where(
+            or_(
+                Stock.material_code.ilike(pattern),
+                Stock.hu.ilike(pattern),
+            )
+        )
     if material_code:
         pattern = f"%{material_code.strip()}%"
         stmt = stmt.where(Stock.material_code.ilike(pattern))
@@ -60,12 +69,13 @@ def list_stock(
         pattern = f"%{hu.strip()}%"
         stmt = stmt.where(Stock.hu.ilike(pattern))
 
+    effective_page_size = min(page_size, 50) if q else page_size
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    offset = (page - 1) * page_size
+    offset = (page - 1) * effective_page_size
     rows = db.execute(
         stmt.order_by(Stock.last_updated.desc(), Stock.id.desc())
         .offset(offset)
-        .limit(page_size)
+        .limit(effective_page_size)
     ).all()
 
     return StockManageList(
@@ -85,7 +95,7 @@ def list_stock(
         ],
         total=int(total),
         page=page,
-        page_size=page_size,
+        page_size=effective_page_size,
     )
 
 

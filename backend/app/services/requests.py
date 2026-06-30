@@ -8,7 +8,7 @@ from datetime import UTC, date, datetime
 from decimal import Decimal
 
 from fastapi import HTTPException, status
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.core.dates import plan_week_range, request_week_range, week_start
@@ -20,13 +20,17 @@ from app.models.master_data import (
     ProductionLine,
     WeeklyAdjustment,
 )
+from app.models.feed_history import FeedHistory
 from app.models.requests import (
     Request,
     RequestLine,
     RequestLineStatus,
 )
+from app.models.stock import Stock
 from app.models.users import User
 from app.schemas.requests import RequestCreate, RequestLineCreate
+from app.schemas.requests import MaterialReferenceRead, PreparationRequestCreate
+from app.services.scoping import assigned_line_ids
 
 # Tolerance so floating-point rounding never rejects an exactly-on-limit quantity.
 _QTY_EPSILON = 1e-9
@@ -331,6 +335,197 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
                 status=RequestLineStatus.SENT,
             )
         )
+
+    db.add(request)
+    db.commit()
+    return _load_request(db, request.id)
+
+
+def search_material_references(
+    db: Session, query: str, limit: int = 30
+) -> list[MaterialReferenceRead]:
+    max_per_source = max(limit * 3, 60)
+    term = query.strip()
+
+    def _code_rows(stmt):
+        return [r[0] for r in db.execute(stmt.limit(max_per_source)).all()]
+
+    codes: set[str] = set()
+    if term:
+        pattern = f"%{term}%"
+        codes.update(
+            _code_rows(
+                select(Material.material_code).where(
+                    or_(
+                        Material.material_code.ilike(pattern),
+                        Material.description.ilike(pattern),
+                    )
+                )
+            )
+        )
+        codes.update(
+            _code_rows(
+                select(FeedHistory.material_code)
+                .where(
+                    or_(
+                        FeedHistory.material_code.ilike(pattern),
+                        FeedHistory.material_desc.ilike(pattern),
+                    )
+                )
+                .distinct()
+            )
+        )
+        codes.update(
+            _code_rows(
+                select(Stock.material_code)
+                .where(Stock.material_code.ilike(pattern))
+                .distinct()
+            )
+        )
+        codes.update(
+            _code_rows(
+                select(DailyPlan.material_code)
+                .where(DailyPlan.material_code.ilike(pattern))
+                .distinct()
+            )
+        )
+        codes.update(
+            _code_rows(
+                select(Bom.material_code)
+                .where(Bom.material_code.ilike(pattern))
+                .distinct()
+            )
+        )
+        codes.update(
+            _code_rows(
+                select(RequestLine.material_code)
+                .where(RequestLine.material_code.ilike(pattern))
+                .distinct()
+            )
+        )
+    else:
+        # Initial quick-pick suggestions before typing: prioritize the maintained
+        # materials catalog, then include any references seen in operations.
+        codes.update(_code_rows(select(Material.material_code).order_by(Material.material_code)))
+        codes.update(_code_rows(select(Stock.material_code).distinct()))
+        codes.update(_code_rows(select(DailyPlan.material_code).distinct()))
+        codes.update(_code_rows(select(Bom.material_code).distinct()))
+        codes.update(_code_rows(select(RequestLine.material_code).distinct()))
+        codes.update(_code_rows(select(FeedHistory.material_code).distinct()))
+
+    if not codes:
+        return []
+
+    catalog_map = {
+        row.material_code: (row.description, row.uom)
+        for row in db.execute(
+            select(Material.material_code, Material.description, Material.uom).where(
+                Material.material_code.in_(codes)
+            )
+        ).all()
+    }
+
+    history_fallback: dict[str, tuple[str | None, str | None]] = {}
+    for row in db.execute(
+        select(FeedHistory.material_code, FeedHistory.material_desc, FeedHistory.uom)
+        .where(FeedHistory.material_code.in_(codes))
+        .order_by(FeedHistory.fed_at.desc())
+    ).all():
+        if row.material_code not in history_fallback:
+            history_fallback[row.material_code] = (row.material_desc, row.uom)
+
+    ordered_codes = sorted(codes)[:limit]
+    rows = []
+    for code in ordered_codes:
+        desc, uom = catalog_map.get(code, (None, None))
+        if desc is None and code in history_fallback:
+            desc = history_fallback[code][0]
+        if uom is None and code in history_fallback:
+            uom = history_fallback[code][1]
+        rows.append((code, desc, uom))
+
+    return [
+        MaterialReferenceRead(
+            material_code=row[0],
+            description=row[1],
+            uom=row[2],
+        )
+        for row in rows
+    ]
+
+
+def create_preparation_request(
+    db: Session, user: User, payload: PreparationRequestCreate
+) -> Request:
+    fallback_line_name = "Preparation"
+    allowed_line_ids = assigned_line_ids(db, user.id)
+    chosen_line_id = payload.production_line_id
+    if chosen_line_id is None:
+        if allowed_line_ids:
+            chosen_line_id = min(allowed_line_ids)
+        else:
+            chosen_line_id = db.scalar(
+                select(ProductionLine.id)
+                .where(ProductionLine.is_active.is_(True))
+                .order_by(ProductionLine.name)
+                .limit(1)
+            )
+            if chosen_line_id is None:
+                # Prep demand should still route in environments where lines exist
+                # but none are currently marked active.
+                chosen_line_id = db.scalar(
+                    select(ProductionLine.id)
+                    .order_by(ProductionLine.name)
+                    .limit(1)
+                )
+            if chosen_line_id is None:
+                fallback = db.scalar(
+                    select(ProductionLine).where(
+                        ProductionLine.name == fallback_line_name
+                    )
+                )
+                if fallback is None:
+                    fallback = ProductionLine(
+                        name=fallback_line_name,
+                        is_active=True,
+                    )
+                    db.add(fallback)
+                    db.flush()
+                chosen_line_id = fallback.id
+    elif allowed_line_ids and chosen_line_id not in allowed_line_ids:
+        raise HTTPException(
+            status.HTTP_403_FORBIDDEN,
+            "You can only create preparation requests for your assigned lines",
+        )
+
+    line = db.get(ProductionLine, chosen_line_id)
+    if line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Production line not found")
+
+    material = db.get(Material, payload.material_code)
+    if material is None:
+        # Never create master-data references from demand input: unknown codes
+        # must be introduced through controlled imports (LT10 / plan).
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Material reference not found. Add it through LT10 import, then retry.",
+        )
+
+    request = Request(
+        production_line_id=chosen_line_id,
+        part_number_id=None,
+        requested_by=user.id,
+        note=payload.note,
+        is_planned=True,
+        unplanned_status=None,
+    )
+    request.lines.append(
+        RequestLine(
+            material_code=payload.material_code,
+            quantity=Decimal(str(payload.quantity)),
+            status=RequestLineStatus.SENT,
+        )
+    )
 
     db.add(request)
     db.commit()

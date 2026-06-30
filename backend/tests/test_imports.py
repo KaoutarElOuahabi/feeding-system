@@ -54,7 +54,7 @@ def _make_plan_file_material_header(path) -> None:
 
 
 def _make_lt10_file(path) -> None:
-    """A minimal valid LT10 export: 2 usable rows + 1 excluded storage type."""
+    """A minimal valid LT10 export: 3 usable rows (all storage types are kept)."""
     wb = Workbook()
     ws = wb.active
     ws.append(
@@ -65,7 +65,7 @@ def _make_lt10_file(path) -> None:
     )
     ws.append(["0001", "211", "A-01", "HU-1", 10, "PC", "B001"])
     ws.append(["0002", "211", "A-02", "HU-2", 5, "PC", "B002"])
-    ws.append(["0003", "981", "A-03", "HU-3", 7, "PC", "B003"])  # excluded ST
+    ws.append(["0003", "981", "A-03", "HU-3", 7, "PC", "B003"])
     wb.save(path)
 
 
@@ -114,14 +114,14 @@ def test_lt10_upload_replaces_stock(client, seed_users, make_user, tmp_path):
     assert resp.status_code == 200, resp.text
     body = resp.json()
     assert body["status"] == "OK"
-    assert body["rows_loaded"] == 2  # the 981 row is excluded
-    assert "2 materials" in body["message"]
+    assert body["rows_loaded"] == 3
+    assert "3 materials" in body["message"]
 
     db = _TestingSession()
     try:
         total = db.scalar(select(Stock.quantity).where(Stock.material_code == "0001"))
         assert float(total) == 10.0
-        assert db.scalar(select(Stock).where(Stock.material_code == "0003")) is None
+        assert db.scalar(select(Stock).where(Stock.material_code == "0003")) is not None
     finally:
         db.close()
 

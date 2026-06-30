@@ -42,6 +42,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
+import { useDebounce } from '../lib/useDebounce';
 import type {
   BomMaterial,
   ImportLogRow,
@@ -383,6 +384,7 @@ export function ImportPage() {
   }
 
   const [stockSearch, setStockSearch] = useState('');
+  const debouncedStockSearch = useDebounce(stockSearch, 300);
   const [editingStockId, setEditingStockId] = useState<number | null>(null);
   const [stockDraft, setStockDraft] = useState<{ quantity: string; storage_bin: string; batch: string } | null>(null);
   const [deleteStockId, setDeleteStockId] = useState<number | null>(null);
@@ -395,30 +397,31 @@ export function ImportPage() {
     batch: '',
     quantity: '',
   });
+  const debouncedMaterialCode = useDebounce(newStock.material_code, 300);
 
   const stockQuery = useQuery({
-    queryKey: ['stock-manage'],
+    queryKey: ['stock-manage', debouncedStockSearch],
     queryFn: async () => {
+      const q = debouncedStockSearch.trim();
       const { data } = await apiClient.get<StockManageList>('/stock/manage', {
-        params: { page: 1, page_size: 500 },
+        params: {
+          page: 1,
+          page_size: q ? 50 : 100,
+          ...(q ? { q } : {}),
+        },
       });
       return data;
     },
   });
 
-  const stockRows = stockQuery.data?.items ?? [];
-  const filteredStockRows = stockRows.filter((r) => {
-    const q = stockSearch.trim().toLowerCase();
-    if (q === '') return true;
-    return r.material_code.toLowerCase().includes(q) || r.hu.toLowerCase().includes(q);
-  });
+  const filteredStockRows = stockQuery.data?.items ?? [];
 
   const materialHintsQuery = useQuery({
-    queryKey: ['stock-material-hints', newStock.material_code],
-    enabled: newStock.material_code.trim().length >= 1,
+    queryKey: ['stock-material-hints', debouncedMaterialCode],
+    enabled: debouncedMaterialCode.trim().length >= 1,
     queryFn: async () => {
       const { data } = await apiClient.get<MaterialSearchRow[]>('/stock-control/material-search', {
-        params: { q: newStock.material_code.trim() },
+        params: { q: debouncedMaterialCode.trim() },
       });
       return data;
     },

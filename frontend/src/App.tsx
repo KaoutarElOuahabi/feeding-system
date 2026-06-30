@@ -10,6 +10,7 @@ import { History } from './pages/History';
 import { Home } from './pages/Home';
 import { ImportPage } from './pages/ImportPage';
 import { Login } from './pages/Login';
+import { PreparationDemand } from './pages/PreparationDemand';
 import { ProductionNew } from './pages/ProductionNew';
 import { ProductionRequests } from './pages/ProductionRequests';
 import { StockControl } from './pages/StockControl';
@@ -50,8 +51,16 @@ export default function App() {
         <Route
           path="/app/production/requests"
           element={
-            <ProtectedRoute allowedRoles={['team_leader']}>
+            <ProtectedRoute allowedRoles={['team_leader', 'preparer']}>
               <ProductionRequests />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/app/preparation/demand"
+          element={
+            <ProtectedRoute allowedRoles={['preparer']}>
+              <PreparationDemand />
             </ProtectedRoute>
           }
         />

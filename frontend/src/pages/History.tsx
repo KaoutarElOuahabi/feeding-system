@@ -288,6 +288,7 @@ export function History() {
                   <TableCell>Batches</TableCell>
                   <TableCell>Requested At</TableCell>
                   <TableCell>Fed At</TableCell>
+                  <TableCell>Confirmed At</TableCell>
                   <TableCell>Time Taken</TableCell>
                   <TableCell>Result</TableCell>
                 </TableRow>
@@ -344,6 +345,7 @@ export function History() {
                     </TableCell>
                     <TableCell>{formatTimestamp(item.requested_at)}</TableCell>
                     <TableCell>{formatTimestamp(item.fed_at)}</TableCell>
+                    <TableCell>{formatTimestamp(item.received_at)}</TableCell>
                     <TableCell>{formatDuration(item.time_taken_seconds)}</TableCell>
                     <TableCell>
                       <Stack spacing={0.5} alignItems="flex-start">

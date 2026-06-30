@@ -25,8 +25,8 @@ def list_production_lines(
         .where(ProductionLine.is_active.is_(True))
         .order_by(ProductionLine.name)
     )
-    # Team leaders see only their assigned lines (their area); other roles
-    # (warehouse, admin) see all active lines.
-    if current_user.role == "team_leader":
+    # Team leaders and preparers see only their assigned lines (their area);
+    # other roles (warehouse, admin) see all active lines.
+    if current_user.role in {"team_leader", "preparer"}:
         stmt = stmt.where(ProductionLine.id.in_(assigned_line_ids(db, current_user.id)))
     return list(db.scalars(stmt).all())
