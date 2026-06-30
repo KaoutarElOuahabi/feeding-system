@@ -67,6 +67,25 @@ class Settings(BaseSettings):
             return self.cors_origins
         return [origin.strip() for origin in str(self.cors_origins).split(",") if origin.strip()]
 
+    def model_post_init(self, __context: object) -> None:
+        """Fail fast on unsafe production defaults."""
+        env = (self.environment or "").strip().lower()
+        if env in {"prod", "production"}:
+            if self.jwt_secret_key == "dev-secret-change-me-in-production":
+                raise ValueError(
+                    "Unsafe JWT configuration: set JWT_SECRET_KEY in production."
+                )
+
+            origins = self.cors_origins_list
+            if not origins:
+                raise ValueError(
+                    "Unsafe CORS configuration: set at least one CORS origin in production."
+                )
+            if "*" in origins:
+                raise ValueError(
+                    "Unsafe CORS configuration: wildcard '*' is not allowed in production."
+                )
+
     @property
     def sqlalchemy_database_uri(self) -> str:
         """Stable, driver-normalized DB URL (the single point Alembic reads).

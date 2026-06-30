@@ -215,7 +215,7 @@ def set_freeze(db: Session, user: User, payload: FreezeSet) -> ControlMaterialRo
 
 
 # --- Freeze-by-material (V1 Step 7) -----------------------------------------
-def search_materials(db: Session, q: str, limit: int = 30) -> list[MaterialSearchRow]:
+def search_materials(db: Session, q: str, limit: int = 50) -> list[MaterialSearchRow]:
     """Raw materials (those used in some BOM) matching a code/description search."""
     term = f"%{q.strip()}%"
     used = select(Bom.material_code).distinct().scalar_subquery()

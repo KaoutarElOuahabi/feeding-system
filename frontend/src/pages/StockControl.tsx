@@ -33,6 +33,7 @@ import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
+import { useDebounce } from '../lib/useDebounce';
 import type {
   MaterialSearchRow,
   RestrictionCreate,
@@ -50,6 +51,7 @@ export function StockControl() {
   // Add-restriction form state.
   const [selected, setSelected] = useState<MaterialSearchRow | null>(null);
   const [searchInput, setSearchInput] = useState('');
+  const debouncedSearchInput = useDebounce(searchInput, 300);
   const [pnChoice, setPnChoice] = useState<string>(ALL_PNS); // ALL_PNS or a PN id
   const [type, setType] = useState<RestrictionType>('BLOCK');
   const [capQty, setCapQty] = useState('');
@@ -65,11 +67,11 @@ export function StockControl() {
   });
 
   const searchQuery = useQuery({
-    queryKey: ['stock-material-search', searchInput],
-    enabled: searchInput.trim().length >= 1,
+    queryKey: ['stock-material-search', debouncedSearchInput],
+    enabled: debouncedSearchInput.trim().length >= 1,
     queryFn: async () => {
       const { data } = await apiClient.get<MaterialSearchRow[]>('/stock-control/material-search', {
-        params: { q: searchInput.trim() },
+        params: { q: debouncedSearchInput.trim() },
       });
       return data;
     },
