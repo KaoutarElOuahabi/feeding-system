@@ -29,6 +29,7 @@ import {
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
+import DownloadIcon from '@mui/icons-material/Download';
 import ChevronLeftIcon from '@mui/icons-material/ChevronLeft';
 import ChevronRightIcon from '@mui/icons-material/ChevronRight';
 
@@ -125,6 +126,8 @@ export function History() {
   const [result, setResult] = useState<ResultFilter>('ALL');
   const [timeFilter, setTimeFilter] = useState<TimeThresholdFilter>('ALL');
   const [search, setSearch] = useState('');
+  const [exporting, setExporting] = useState(false);
+  const [exportError, setExportError] = useState<string | null>(null);
   const compact = isPhone;
 
   const linesQuery = useQuery({
@@ -165,6 +168,40 @@ export function History() {
   }, [allRows, search]);
 
   const totalRows = rows.length;
+
+  function currentFilterParams(): Record<string, string | number> {
+    const params: Record<string, string | number> = {};
+    if (dateFrom !== '') params.day_from = dateFrom;
+    if (dateTo !== '') params.day_to = dateTo;
+    if (lineId !== '') params.line_id = lineId;
+    if (result !== 'ALL') params.result = result;
+    const minHours = TIME_FILTERS.find((f) => f.value === timeFilter)?.minHours;
+    if (minHours !== null && minHours !== undefined) params.min_time_taken_hours = minHours;
+    return params;
+  }
+
+  async function handleExport() {
+    setExportError(null);
+    setExporting(true);
+    try {
+      const response = await apiClient.get('/warehouse/history/export', {
+        params: currentFilterParams(),
+        responseType: 'blob',
+      });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', 'feeding_history.xlsx');
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch (err) {
+      setExportError(apiErrorMessage(err, 'Could not export the history.'));
+    } finally {
+      setExporting(false);
+    }
+  }
 
   function clearDateFilter() {
     setDateFrom('');
@@ -344,9 +381,21 @@ export function History() {
             <Button size="small" variant="outlined" onClick={clearAllFilters}>
               Clear all
             </Button>
+            <Button
+              size="small"
+              variant="contained"
+              startIcon={exporting ? <CircularProgress size={16} color="inherit" /> : <DownloadIcon />}
+              onClick={handleExport}
+              disabled={exporting || totalRows === 0}
+              sx={{ whiteSpace: 'nowrap' }}
+            >
+              Export to Excel
+            </Button>
           </Stack>
         </Stack>
       </Paper>
+
+      {exportError && <Alert severity="error">{exportError}</Alert>}
 
       {historyQuery.isError && (
         <Alert severity="error">

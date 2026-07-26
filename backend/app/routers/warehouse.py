@@ -1,8 +1,11 @@
 """Warehouse/logistics endpoints (with procurement gates where needed)."""
 
 from datetime import date
+from io import BytesIO
 
+import pandas as pd
 from fastapi import APIRouter, Depends
+from fastapi.responses import StreamingResponse
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -102,6 +105,60 @@ def get_history(
         line_id=line_id,
         result=result,
         min_time_taken_hours=min_time_taken_hours,
+    )
+
+
+@router.get("/history/export")
+def export_history(
+    day: date | None = None,
+    day_from: date | None = None,
+    day_to: date | None = None,
+    line_id: int | None = None,
+    result: str | None = None,
+    min_time_taken_hours: float | None = None,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> StreamingResponse:
+    """Download the same feeding history as an Excel file, for reconciling against SAP."""
+    items = warehouse_service.get_history(
+        db,
+        day=day,
+        day_from=day_from,
+        day_to=day_to,
+        line_id=line_id,
+        result=result,
+        min_time_taken_hours=min_time_taken_hours,
+    )
+    rows = [
+        {
+            "Production line": item.production_line,
+            "Part number": item.part_number or "",
+            "Material code": item.material_code,
+            "Material description": item.material_desc or "",
+            "UoM": item.uom or "",
+            "Qty requested": item.qty_requested,
+            "Qty fed": item.qty_fed,
+            "Batches": ", ".join(item.batches),
+            "HU / Storage units": ", ".join(item.hus),
+            "Fed by": ", ".join(item.fed_by),
+            "Requested by": item.requested_by_name,
+            "Requested at": item.requested_at.strftime("%Y-%m-%d %H:%M") if item.requested_at else "",
+            "Fed at": item.fed_at.strftime("%Y-%m-%d %H:%M") if item.fed_at else "",
+            "Status": item.status,
+            "Result": item.result or "",
+            "Planned": "Yes" if item.is_planned else "No",
+        }
+        for item in items
+    ]
+    df = pd.DataFrame(rows)
+    buffer = BytesIO()
+    with pd.ExcelWriter(buffer, engine="openpyxl") as writer:
+        df.to_excel(writer, index=False, sheet_name="Feeding history")
+    buffer.seek(0)
+    return StreamingResponse(
+        buffer,
+        media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        headers={"Content-Disposition": 'attachment; filename="feeding_history.xlsx"'},
     )
 
 
