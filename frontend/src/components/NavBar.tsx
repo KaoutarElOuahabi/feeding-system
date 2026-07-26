@@ -34,6 +34,10 @@ import { buildTeamLeaderUpdateKeys, loadSeenTeamLeaderUpdateKeys } from '../noti
 
 // Keep the Unplanned badge in step with the live board (same cadence).
 const UNPLANNED_REFRESH_MS = 5_000;
+const HEADER_BG = 'linear-gradient(90deg, #1B8A5A 0%, #17764D 55%, #146B45 100%)';
+const HEADER_TEXT = '#FFFFFF';
+const TAB_ACTIVE_BG = 'rgba(255, 255, 255, 0.16)';
+const TAB_HOVER_BG = 'rgba(255, 255, 255, 0.12)';
 
 // Only roles with real screens have nav items.
 // planner / manager keep their DB role but have no UI pages in V1.
@@ -45,9 +49,11 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   preparer: [
     { label: 'Demand', path: '/app/preparation/demand' },
     { label: 'My Requests', path: '/app/production/requests' },
+    { label: 'Shared History', path: '/app/preparation/returns' },
   ],
   logistics: [
     { label: 'Queue', path: '/app/board' },
+    { label: 'Returns', path: '/app/warehouse-returns' },
     { label: 'Needs Approval', path: '/app/unplanned' },
     { label: 'Feed', path: '/app/warehouse' },
     { label: 'Feed History', path: '/app/history' },
@@ -207,7 +213,9 @@ export function NavBar() {
 
   const items = NAV_ITEMS[user.role] ?? [];
   const current: string | false =
-    items.find((item) => location.pathname.startsWith(item.path))?.path ?? false;
+    [...items]
+      .sort((a, b) => b.path.length - a.path.length)
+      .find((item) => location.pathname === item.path || location.pathname.startsWith(`${item.path}/`))?.path ?? false;
 
   function go(path: string) {
     setNavAnchorEl(null);
@@ -215,7 +223,15 @@ export function NavBar() {
   }
 
   return (
-    <AppBar position="sticky" color="primary" sx={{ top: 0 }}>
+    <AppBar
+      position="sticky"
+      color="primary"
+      sx={{
+        top: 0,
+        background: HEADER_BG,
+        boxShadow: '0 6px 20px rgba(20, 107, 69, 0.35)',
+      }}
+    >
       <Toolbar sx={{ gap: { xs: 1, md: 2 } }}>
         {/* Hamburger on mobile (only when there are items to show). */}
         {isMobile && items.length > 0 && (
@@ -268,7 +284,9 @@ export function NavBar() {
           sx={{
             cursor: 'pointer',
             whiteSpace: 'nowrap',
-            color: '#ffffff',
+            color: HEADER_TEXT,
+            fontWeight: 700,
+            letterSpacing: '0.02em',
           }}
           onClick={() => navigate('/')}
         >
@@ -283,8 +301,25 @@ export function NavBar() {
               textColor="inherit"
               variant="scrollable"
               scrollButtons="auto"
-              TabIndicatorProps={{ style: { backgroundColor: '#ffffff' } }}
-              sx={{ '& .MuiTab-root': { minHeight: 44 } }}
+              TabIndicatorProps={{ style: { backgroundColor: HEADER_TEXT, height: 3 } }}
+              sx={{
+                '& .MuiTab-root': {
+                  minHeight: 44,
+                  color: HEADER_TEXT,
+                  opacity: 0.9,
+                  borderRadius: 1,
+                  mx: 0.25,
+                  textTransform: 'none',
+                  fontWeight: 600,
+                },
+                '& .MuiTab-root:hover': {
+                  bgcolor: TAB_HOVER_BG,
+                },
+                '& .Mui-selected': {
+                  opacity: 1,
+                  bgcolor: TAB_ACTIVE_BG,
+                },
+              }}
             >
               {items.map((item) => (
                 <Tab
@@ -306,17 +341,35 @@ export function NavBar() {
 
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
           <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: 1 }}>
-            <Typography variant="body1" sx={{ color: '#ffffff' }}>
+            <Typography variant="body1" sx={{ color: HEADER_TEXT, fontWeight: 500 }}>
             {user.full_name}
             </Typography>
-            <Chip size="small" label={roleLabel(user.role)} color="info" />
+            <Chip
+              size="small"
+              label={roleLabel(user.role)}
+              sx={{
+                color: HEADER_TEXT,
+                borderColor: 'rgba(255, 255, 255, 0.55)',
+                bgcolor: 'rgba(255, 255, 255, 0.12)',
+              }}
+              variant="outlined"
+            />
           </Box>
           <Tooltip title="Account">
             <IconButton
               onClick={(event: MouseEvent<HTMLElement>) => setAnchorEl(event.currentTarget)}
               size="small"
+              sx={{ color: HEADER_TEXT }}
             >
-              <Avatar sx={{ bgcolor: 'primary.main', width: 36, height: 36 }}>
+              <Avatar
+                sx={{
+                  bgcolor: 'rgba(255, 255, 255, 0.22)',
+                  color: HEADER_TEXT,
+                  width: 36,
+                  height: 36,
+                  fontWeight: 700,
+                }}
+              >
                 {initials(user.full_name)}
               </Avatar>
             </IconButton>

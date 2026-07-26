@@ -254,6 +254,54 @@ def test_queue_status_filter(client, seed_users, catalog):
     assert done == []
 
 
+def test_mark_no_stock_removes_line_from_open_queue_and_tracks_history(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"])
+    line_id = catalog["line_active_id"]
+    logistics = _auth(client, "9001")
+
+    open_before = client.get(f"/warehouse/queue?line_id={line_id}", headers=logistics)
+    assert open_before.status_code == 200
+    m1 = next(item for item in open_before.json() if item["material_code"] == "M1")
+
+    mark = client.patch(
+        f"/warehouse/request-lines/{m1['request_line_id']}/no-stock",
+        json={"reason": "Checked WH + WIP, no available HU"},
+        headers=logistics,
+    )
+    assert mark.status_code == 200, mark.text
+    assert mark.json()["status"] == "NO_STOCK"
+
+    open_after = client.get(f"/warehouse/queue?line_id={line_id}", headers=logistics)
+    assert open_after.status_code == 200
+    assert all(item["request_line_id"] != m1["request_line_id"] for item in open_after.json())
+
+    no_stock_queue = client.get(
+        f"/warehouse/queue?line_id={line_id}&status=NO_STOCK", headers=logistics
+    )
+    assert no_stock_queue.status_code == 200
+    assert {item["request_line_id"] for item in no_stock_queue.json()} == {m1["request_line_id"]}
+
+    history = client.get("/warehouse/no-stock-history", headers=logistics)
+    assert history.status_code == 200, history.text
+    row = next(item for item in history.json() if item["request_line_id"] == m1["request_line_id"])
+    assert row["no_stock_reason"] == "Checked WH + WIP, no available HU"
+    assert row["no_stock_by_name"]
+
+
+def test_mark_no_stock_requires_non_empty_reason(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"])
+    logistics = _auth(client, "9001")
+    queue = client.get("/warehouse/queue", headers=logistics)
+    req_line_id = queue.json()[0]["request_line_id"]
+
+    r = client.patch(
+        f"/warehouse/request-lines/{req_line_id}/no-stock",
+        json={"reason": "   "},
+        headers=logistics,
+    )
+    assert r.status_code == 422
+
+
 # --- /warehouse/scan --------------------------------------------------------
 def test_scan_requires_auth(client):
     r = client.post("/warehouse/scan", json={"hu": "HU-A01"})
@@ -367,12 +415,13 @@ def test_manual_box_feeds_untracked_stock_capped(client, seed_users, catalog):
     """
     req = _create_request_as_tl(client, catalog, ["M1"], qty=2)  # need 2
     rl_id = req["lines"][0]["id"]
-    headers = _auth(client, "9001")
+    procurement_headers = _auth(client, "1000")
+    logistics_headers = _auth(client, "9001")
 
     r = client.post(
         f"/warehouse/request-lines/{rl_id}/manual-box",
-        json={"hu": "MANUAL-OLD-1", "qty": 10},  # HU not in stock
-        headers=headers,
+        json={"hu": "MANUAL-OLD-1", "batch": "MAN-B-01", "qty": 10},  # HU not in stock
+        headers=procurement_headers,
     )
     assert r.status_code == 200, r.text
     body = r.json()
@@ -383,7 +432,7 @@ def test_manual_box_feeds_untracked_stock_capped(client, seed_users, catalog):
     assert body["status"] == "IN_PROGRESS"
 
     # Recorded as a scan (traceability) with the manual HU.
-    scans = client.get(f"/warehouse/request-lines/{rl_id}/scans", headers=headers).json()
+    scans = client.get(f"/warehouse/request-lines/{rl_id}/scans", headers=logistics_headers).json()
     assert any(s["hu"] == "MANUAL-OLD-1" for s in scans)
 
     # Tracked stock (HU-A01 = 10) is untouched — the manual box was never in stock.
@@ -399,11 +448,11 @@ def test_manual_box_blocks_when_already_fully_fed(client, seed_users, catalog):
     """A manual add into a fully-fed line is refused, like a scan."""
     req = _create_request_as_tl(client, catalog, ["M1"], qty=2)
     rl_id = req["lines"][0]["id"]
-    headers = _auth(client, "9001")
+    headers = _auth(client, "1000")
 
     first = client.post(
         f"/warehouse/request-lines/{rl_id}/manual-box",
-        json={"hu": "MANUAL-1", "qty": 2},
+        json={"hu": "MANUAL-1", "batch": "MAN-B-02", "qty": 2},
         headers=headers,
     )
     assert first.status_code == 200
@@ -411,7 +460,7 @@ def test_manual_box_blocks_when_already_fully_fed(client, seed_users, catalog):
 
     again = client.post(
         f"/warehouse/request-lines/{rl_id}/manual-box",
-        json={"hu": "MANUAL-2", "qty": 1},
+        json={"hu": "MANUAL-2", "batch": "MAN-B-03", "qty": 1},
         headers=headers,
     )
     assert again.status_code == 409
@@ -423,8 +472,19 @@ def test_manual_box_forbidden_for_team_leader(client, seed_users, catalog):
     rl_id = req["lines"][0]["id"]
     r = client.post(
         f"/warehouse/request-lines/{rl_id}/manual-box",
-        json={"hu": "MANUAL-1", "qty": 1},
+        json={"hu": "MANUAL-1", "batch": "MAN-B-04", "qty": 1},
         headers=_auth(client, "5260"),
+    )
+    assert r.status_code == 403
+
+
+def test_manual_box_forbidden_for_logistics(client, seed_users, catalog):
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    rl_id = req["lines"][0]["id"]
+    r = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "MANUAL-1", "batch": "MAN-B-LOG", "qty": 1},
+        headers=_auth(client, "9001"),
     )
     assert r.status_code == 403
 
@@ -437,6 +497,29 @@ def test_scan_unknown_hu_returns_404(client, seed_users, catalog):
         headers=_auth(client, "9001"),
     )
     assert r.status_code == 404
+
+
+def test_scan_rejects_material_code_as_hu(client, seed_users, catalog):
+    _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    r = client.post(
+        "/warehouse/scan",
+        json={"hu": "M1"},
+        headers=_auth(client, "9001"),
+    )
+    assert r.status_code == 400
+    assert "looks like a material code" in r.json()["detail"]
+
+
+def test_manual_box_rejects_material_code_as_hu(client, seed_users, catalog):
+    req = _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    rl_id = req["lines"][0]["id"]
+    r = client.post(
+        f"/warehouse/request-lines/{rl_id}/manual-box",
+        json={"hu": "M1", "batch": "MAN-B-05", "qty": 1},
+        headers=_auth(client, "1000"),
+    )
+    assert r.status_code == 400
+    assert "looks like a material code" in r.json()["detail"]
 
 
 # --- concurrency guard (real threads, file-backed SQLite) -------------------
@@ -555,18 +638,19 @@ def test_undo_manual_box_materializes_tracked_stock(client, seed_users, catalog)
     """Removing a manual (untracked) box gives its qty back as a real Stock row."""
     req = _create_request_as_tl(client, catalog, ["M1"], qty=10)
     rl_id = req["lines"][0]["id"]
-    headers = _auth(client, "9001")
+    procurement_headers = _auth(client, "1000")
+    logistics_headers = _auth(client, "9001")
 
     add = client.post(
         f"/warehouse/request-lines/{rl_id}/manual-box",
-        json={"hu": "MANUAL-OLD-9", "qty": 3},
-        headers=headers,
+        json={"hu": "MANUAL-OLD-9", "batch": "MAN-B-09", "qty": 3},
+        headers=procurement_headers,
     )
     assert add.status_code == 200, add.text
     scan_id = add.json()["scan_id"]
     assert _stock_qty("MANUAL-OLD-9") == 0.0  # was never in stock
 
-    undo = client.post(f"/warehouse/scans/{scan_id}/undo", headers=headers)
+    undo = client.post(f"/warehouse/scans/{scan_id}/undo", headers=logistics_headers)
     assert undo.status_code == 200, undo.text
     assert _stock_qty("MANUAL-OLD-9") == 3.0  # materialised on give-back
 
@@ -808,3 +892,29 @@ def test_history_flags_unplanned_request(client, seed_users, catalog):
     hist = client.get("/warehouse/history", headers=_auth(client, "9001")).json()
     row = next(h for h in hist if h["request_line_id"] == unplanned_rl)
     assert row["is_planned"] is False
+
+
+def test_history_filters_no_stock_and_date_range(client, seed_users, catalog):
+    """History supports NO_STOCK result filter and date-range parameters."""
+    _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    logistics = _auth(client, "9001")
+
+    queue = client.get("/warehouse/queue", headers=logistics)
+    assert queue.status_code == 200, queue.text
+    request_line_id = queue.json()[0]["request_line_id"]
+
+    mark = client.patch(
+        f"/warehouse/request-lines/{request_line_id}/no-stock",
+        json={"reason": "Not found in WH"},
+        headers=logistics,
+    )
+    assert mark.status_code == 200, mark.text
+
+    today = datetime.now(UTC).date().isoformat()
+    hist = client.get(
+        f"/warehouse/history?result=NO_STOCK&day_from={today}&day_to={today}",
+        headers=logistics,
+    )
+    assert hist.status_code == 200, hist.text
+    rows = hist.json()
+    assert any(r["request_line_id"] == request_line_id for r in rows)

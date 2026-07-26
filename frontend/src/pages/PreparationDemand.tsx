@@ -7,6 +7,12 @@ import {
   Button,
   Chip,
   CircularProgress,
+  Dialog,
+  DialogActions,
+  DialogContent,
+  DialogContentText,
+  DialogTitle,
+  Divider,
   Paper,
   Stack,
   TextField,
@@ -32,6 +38,14 @@ type DraftState = {
   note: string;
 };
 
+type PendingReceiptItem = {
+  lineId: number;
+  materialCode: string;
+  qtyFed: number;
+  uom: string | null;
+  whDoneAt: string | null;
+};
+
 function normalizeSearchTerm(value: string): string {
   const trimmed = value.trim();
   if (!trimmed) return '';
@@ -44,6 +58,20 @@ function optionLabel(item: MaterialReference): string {
     return `${item.material_code} — ${item.description}`;
   }
   return item.material_code;
+}
+
+function formatQty(qty: number, uom: string | null): string {
+  return `${qty} ${uom ?? 'pc'}`;
+}
+
+function formatTimestampShort(iso: string | null): string {
+  if (!iso) return '-';
+  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return iso;
+  const datePart = date.toLocaleDateString();
+  const timePart = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${datePart} ${timePart}`;
 }
 
 function loadDraft(): DraftState {
@@ -72,6 +100,8 @@ export function PreparationDemand() {
   const [quantity, setQuantity] = useState(() => loadDraft().quantity);
   const [note, setNote] = useState(() => loadDraft().note);
   const [toast, setToast] = useState<{ type: 'success' | 'error'; message: string } | null>(null);
+  const [pendingReceiptOpen, setPendingReceiptOpen] = useState(false);
+  const [queuedPayload, setQueuedPayload] = useState<PreparationRequestCreate | null>(null);
 
   const debouncedSearch = useDebounce(search, 300);
   const normalizedTerm = useMemo(() => normalizeSearchTerm(debouncedSearch), [debouncedSearch]);
@@ -97,6 +127,14 @@ export function PreparationDemand() {
     },
     enabled: normalizedTerm.length >= 2,
     staleTime: 60 * 1000,
+  });
+
+  const myRequestsQuery = useQuery({
+    queryKey: ['my-requests'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ProductionRequest[]>('/requests/mine');
+      return data;
+    },
   });
 
   useEffect(() => {
@@ -162,6 +200,13 @@ export function PreparationDemand() {
     onError: (error) => {
       const msg = apiErrorMessage(error, 'Failed to send request.');
       const normalized = msg.toLowerCase();
+      if (normalized.includes('frozen')) {
+        setToast({
+          type: 'error',
+          message: msg,
+        });
+        return;
+      }
       if (normalized.includes('production line') || normalized.includes('routing')) {
         setToast({
           type: 'error',
@@ -172,6 +217,42 @@ export function PreparationDemand() {
       setToast({ type: 'error', message: msg });
     },
   });
+
+  const receiveMutation = useMutation({
+    mutationFn: async (lineId: number) => {
+      const { data } = await apiClient.patch(`/request-lines/${lineId}/receive`);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['my-requests'] });
+      setToast({ type: 'success', message: 'Receipt confirmed.' });
+    },
+    onError: (error) => {
+      setToast({ type: 'error', message: apiErrorMessage(error, 'Failed to confirm receipt.') });
+    },
+  });
+
+  const pendingReceiptItems = useMemo<PendingReceiptItem[]>(() => {
+    const out: PendingReceiptItem[] = [];
+    for (const request of myRequestsQuery.data ?? []) {
+      if (request.is_return) continue;
+      for (const line of request.lines) {
+        if (line.status !== 'DONE' || line.received_at != null) continue;
+        out.push({
+          lineId: line.id,
+          materialCode: line.material_code,
+          qtyFed: line.qty_fed,
+          uom: line.uom,
+          whDoneAt: line.prepared_at,
+        });
+      }
+    }
+    return out.sort((a, b) => {
+      const aTs = a.whDoneAt ? new Date(a.whDoneAt).getTime() : 0;
+      const bTs = b.whDoneAt ? new Date(b.whDoneAt).getTime() : 0;
+      return bTs - aTs;
+    });
+  }, [myRequestsQuery.data]);
 
   function send() {
     if (!typedReference) {
@@ -190,11 +271,26 @@ export function PreparationDemand() {
       return;
     }
 
-    requestMutation.mutate({
+    const payload: PreparationRequestCreate = {
       material_code: code,
       quantity: parsed,
       note: note.trim() === '' ? null : note.trim(),
-    });
+    };
+
+    if (pendingReceiptItems.length > 0) {
+      setQueuedPayload(payload);
+      setPendingReceiptOpen(true);
+      return;
+    }
+
+    requestMutation.mutate(payload);
+  }
+
+  function continueSendIgnoringPending() {
+    if (!queuedPayload) return;
+    setPendingReceiptOpen(false);
+    requestMutation.mutate(queuedPayload);
+    setQueuedPayload(null);
   }
 
   return (
@@ -362,6 +458,66 @@ export function PreparationDemand() {
           </Stack>
         )}
       </Paper>
+
+      <Dialog
+        open={pendingReceiptOpen}
+        onClose={() => setPendingReceiptOpen(false)}
+        fullWidth
+        maxWidth="md"
+      >
+        <DialogTitle>Pending receipts need attention</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ mb: 1.5 }}>
+            Warehouse already completed some items, but they are not received yet. Please confirm receipt
+            first, or ignore and continue.
+          </DialogContentText>
+          <Paper variant="outlined" sx={{ maxHeight: 320, overflowY: 'auto' }}>
+            <Stack divider={<Divider flexItem />}>
+              {pendingReceiptItems.map((item) => (
+                <Box
+                  key={item.lineId}
+                  sx={{
+                    px: 1.5,
+                    py: 1,
+                    display: 'flex',
+                    alignItems: { xs: 'flex-start', sm: 'center' },
+                    justifyContent: 'space-between',
+                    gap: 1,
+                    flexDirection: { xs: 'column', sm: 'row' },
+                  }}
+                >
+                  <Box>
+                    <Typography variant="body2" fontWeight={600}>
+                      {item.materialCode}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      Qty fed: {formatQty(item.qtyFed, item.uom)}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      WH done: {formatTimestampShort(item.whDoneAt)}
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="success"
+                    disabled={receiveMutation.isPending}
+                    onClick={() => receiveMutation.mutate(item.lineId)}
+                  >
+                    Confirm received
+                  </Button>
+                </Box>
+              ))}
+            </Stack>
+          </Paper>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingReceiptOpen(false)}>Cancel</Button>
+          <Button variant="contained" onClick={continueSendIgnoringPending} disabled={!queuedPayload}>
+            Ignore and send
+          </Button>
+        </DialogActions>
+      </Dialog>
     </Stack>
   );
 }

@@ -140,6 +140,26 @@ def upload_lt10(
         _cleanup(path)
 
 
+@router.post("/materials", response_model=ImportResult)
+def upload_materials(
+    file: UploadFile = File(...),
+    current_user: User = Depends(require_import),
+    db: Session = Depends(get_db),
+) -> ImportResult:
+    """Upload a materials-master Excel — upserts description/uom/material_type.
+
+    Never deletes materials (they're referenced by FK from stock/bom/requests/
+    scans/feed_history); blank cells in the file do not overwrite existing values.
+    """
+    path = _save_upload(file)
+    try:
+        return imports_service.run_materials_import(
+            db, path, file.filename or "upload.xlsx", current_user.id
+        )
+    finally:
+        _cleanup(path)
+
+
 @router.get("/history", response_model=list[ImportLogRead])
 def get_import_history(
     current_user: User = Depends(require_import),

@@ -3,6 +3,7 @@
 from datetime import UTC, datetime
 
 from app.models.master_data import Bom, DailyPlan, PartNumber, ProductionLine
+from app.models.requests import RequestLine, RequestLineStatus
 from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -96,7 +97,7 @@ def test_cap_limits_weekly_quantity(client, seed_users, catalog):
     assert m1_plan["cap_qty"] == 10.0
     assert m1_plan["qty_weekly_remaining"] == 10.0  # capped, nothing used yet
 
-    # Requesting within the cap works; beyond it is rejected.
+    # Fed-based cap: requests can queue above cap until feed consumes it.
     ok = client.post(
         "/requests",
         json={
@@ -113,11 +114,11 @@ def test_cap_limits_weekly_quantity(client, seed_users, catalog):
         json={
             "production_line_id": line,
             "part_number_id": pn,
-            "lines": [{"material_code": "M1", "quantity": 5}],  # 8 + 5 > cap 10
+            "lines": [{"material_code": "M1", "quantity": 5}],  # queued > cap is allowed until fed
         },
         headers=_auth(client, "5260"),
     )
-    assert too_much.status_code == 400
+    assert too_much.status_code == 201, too_much.text
 
 
 def test_remove_restriction_lifts_it(client, seed_users, catalog):
@@ -165,8 +166,54 @@ def test_block_all_pns_collapses_to_all(client, seed_users, catalog):
     assert m1_rows[0]["scope_label"] == "All PNs"
 
 
+def test_all_pns_cap_is_shared_across_preparation_and_tl_by_fed(client, seed_users, catalog, make_user):
+    _plan_and_assign(catalog, qty=100)
+    make_user("7001", "preparer")
+
+    # CAP 10 for all PNs using M1.
+    cap = client.post(
+        "/stock-control/restrictions",
+        json={"material_code": "M1", "restriction_type": "CAP", "cap_qty": 10},
+        headers=_auth(client, "1000"),
+    )
+    assert cap.status_code == 200, cap.text
+
+    # Preparer sends demand 6 (requesting is allowed regardless of cap until fed).
+    prep = client.post(
+        "/requests/preparation",
+        json={"material_code": "M1", "quantity": 6},
+        headers=_auth(client, "7001"),
+    )
+    assert prep.status_code == 201, prep.text
+    prep_line_id = prep.json()["lines"][0]["id"]
+
+    # Simulate warehouse-fed quantity on that preparation line.
+    db = _TestingSession()
+    try:
+        line = db.get(RequestLine, prep_line_id)
+        assert line is not None
+        line.qty_fed = 6
+        line.status = RequestLineStatus.DONE
+        db.commit()
+    finally:
+        db.close()
+
+    # Team leader can request only remaining 4 from global cap 10.
+    over = client.post(
+        "/requests",
+        json={
+            "production_line_id": catalog["line_active_id"],
+            "part_number_id": catalog["part_number_id"],
+            "lines": [{"material_code": "M1", "quantity": 5}],
+        },
+        headers=_auth(client, "5260"),
+    )
+    assert over.status_code == 400
+    assert "fed-based weekly cap" in over.json()["detail"]
+
+
 def test_stock_control_admin_only(client, seed_users, catalog, make_user):
     make_user("7000", "procurement")
     assert client.get("/stock-control/restrictions", headers=_auth(client, "5260")).status_code == 403
-    assert client.get("/stock-control/restrictions", headers=_auth(client, "7000")).status_code == 403
+    assert client.get("/stock-control/restrictions", headers=_auth(client, "7000")).status_code == 200
     assert client.get("/stock-control/restrictions", headers=_auth(client, "1000")).status_code == 200

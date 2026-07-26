@@ -48,7 +48,13 @@ import type {
   ImportLogRow,
   ImportResult,
   ImportType,
+  MaterialCatalogHealth,
+  MaterialCatalogRebuildResult,
+  MaterialManageList,
+  MaterialManageRow,
+  MaterialManageUpdate,
   MaterialSearchRow,
+  MaterialType,
   PartNumber,
   PlanManageCreate,
   PlanManageList,
@@ -57,6 +63,7 @@ import type {
   PlanImportJob,
   PlanImportStatus,
   ProductionLine,
+  RequestScope,
   StockManageCreate,
   StockManageList,
   StockManageRow,
@@ -66,12 +73,31 @@ import type {
 const TYPE_LABEL: Record<ImportType, string> = {
   plan: 'Weekly plan',
   lt10: 'LT10 stock',
+  materials: 'Materials master',
 };
+
+const MATERIAL_TYPE_OPTIONS: { value: MaterialType | ''; label: string }[] = [
+  { value: '', label: '—' },
+  { value: 'FERT', label: 'FERT (finished good)' },
+  { value: 'HALB', label: 'HALB (semi-finished)' },
+  { value: 'ROH', label: 'ROH (raw material)' },
+];
+
+// Which request screen should offer this material: preparation area only (it
+// needs to be prepped into a HALB before it can go to the line), team leader
+// only (ready-to-use, feeds straight to assembly), or both. Unclassified (—)
+// stays visible in BOTH pickers until someone sets it.
+const REQUEST_SCOPE_OPTIONS: { value: RequestScope | ''; label: string }[] = [
+  { value: '', label: 'Unclassified (shown to both)' },
+  { value: 'PREP', label: 'Preparation only' },
+  { value: 'TL', label: 'Team leader only' },
+  { value: 'BOTH', label: 'Both' },
+];
 
 const DAY_LABELS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
 
 type Outcome = { severity: 'success' | 'error'; message: string };
-type ImportTabValue = 'import' | 'stock' | 'plan';
+type ImportTabValue = 'import' | 'stock' | 'materials' | 'plan';
 
 interface PlanGridRow {
   key: string;
@@ -427,6 +453,13 @@ export function ImportPage() {
     },
   });
 
+  // Show the material's real unit (PC, M, KG, ...) while creating a stock row, so
+  // quantity is never entered blind — matched by exact code from the search hints.
+  const matchedMaterial = (materialHintsQuery.data ?? []).find(
+    (m) => m.material_code.trim().toUpperCase() === newStock.material_code.trim().toUpperCase(),
+  ) ?? null;
+  const selectedMaterialUom = matchedMaterial?.uom ?? null;
+
   const createStockMutation = useMutation({
     mutationFn: async (payload: StockManageCreate) => {
       const { data } = await apiClient.post<StockManageRow>('/stock/manage', payload);
@@ -458,6 +491,65 @@ export function ImportPage() {
     onSuccess: () => {
       setDeleteStockId(null);
       queryClient.invalidateQueries({ queryKey: ['stock-manage'] });
+    },
+  });
+
+  const [materialSearch, setMaterialSearch] = useState('');
+  const debouncedMaterialSearch = useDebounce(materialSearch, 300);
+  const [editingMaterialCode, setEditingMaterialCode] = useState<string | null>(null);
+  const [materialDraft, setMaterialDraft] = useState<{ description: string; uom: string; material_type: MaterialType | ''; request_scope: RequestScope | '' } | null>(null);
+
+  const materialsQuery = useQuery({
+    queryKey: ['materials-manage', debouncedMaterialSearch],
+    queryFn: async () => {
+      const q = debouncedMaterialSearch.trim();
+      const { data } = await apiClient.get<MaterialManageList>('/materials/manage', {
+        params: {
+          page: 1,
+          page_size: q ? 50 : 100,
+          ...(q ? { q } : {}),
+        },
+      });
+      return data;
+    },
+  });
+
+  const filteredMaterialRows = materialsQuery.data?.items ?? [];
+
+  const updateMaterialMutation = useMutation({
+    mutationFn: async ({ materialCode, payload }: { materialCode: string; payload: MaterialManageUpdate }) => {
+      const { data } = await apiClient.patch<MaterialManageRow>(`/materials/manage/${materialCode}`, payload);
+      return data;
+    },
+    onSuccess: () => {
+      setEditingMaterialCode(null);
+      setMaterialDraft(null);
+      queryClient.invalidateQueries({ queryKey: ['materials-manage'] });
+      queryClient.invalidateQueries({ queryKey: ['stock-material-hints'] });
+    },
+  });
+
+  const [rebuildOutcome, setRebuildOutcome] = useState<string | null>(null);
+
+  const catalogHealthQuery = useQuery({
+    queryKey: ['material-catalog-health'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<MaterialCatalogHealth>('/imports/material-catalog/health');
+      return data;
+    },
+  });
+
+  const rebuildCatalogMutation = useMutation({
+    mutationFn: async () => {
+      const { data } = await apiClient.post<MaterialCatalogRebuildResult>('/imports/material-catalog/rebuild');
+      return data;
+    },
+    onSuccess: (data) => {
+      setRebuildOutcome(
+        `${data.created} material(s) added, ${data.updated_from_history} updated from feed history (${data.total_references_seen} references checked).`,
+      );
+      queryClient.invalidateQueries({ queryKey: ['material-catalog-health'] });
+      queryClient.invalidateQueries({ queryKey: ['materials-manage'] });
     },
   });
 
@@ -611,6 +703,7 @@ export function ImportPage() {
         <Tabs value={tab} onChange={(_, v) => setTab(v)}>
           <Tab value="import" label="Import" />
           <Tab value="stock" label="Stock editor" />
+          <Tab value="materials" label="Materials" />
           <Tab value="plan" label="Plan editor" />
         </Tabs>
       </Paper>
@@ -710,6 +803,13 @@ export function ImportPage() {
               type="lt10"
               title="Upload LT10 stock"
               description="Replaces the current stock snapshot."
+              icon={<Inventory2Icon color="primary" sx={{ fontSize: 36 }} />}
+            />
+            <UploadCard
+              endpoint="/imports/materials"
+              type="materials"
+              title="Upload Materials master"
+              description="Bulk-fixes description/unit/type (FERT/HALB/ROH). Upserts only — never deletes."
               icon={<Inventory2Icon color="primary" sx={{ fontSize: 36 }} />}
             />
           </Stack>
@@ -843,6 +943,152 @@ export function ImportPage() {
         </>
       )}
 
+      {tab === 'materials' && (
+        <>
+          <Alert severity="info">
+            Description, unit of measure, type, and "requested by" are normally set automatically by the weekly plan / LT10 imports.
+            Use the inline edit below for one-off fixes, or upload a Materials master Excel (Import tab) to bulk-correct many rows at once.
+          </Alert>
+
+          <Paper sx={{ p: 2 }}>
+            <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }}>
+              <Box sx={{ flexGrow: 1 }}>
+                <Typography variant="subtitle2">Material catalog health</Typography>
+                {catalogHealthQuery.isLoading ? (
+                  <Typography variant="body2" color="text.secondary">Checking…</Typography>
+                ) : catalogHealthQuery.data ? (
+                  <Typography variant="body2" color="text.secondary">
+                    {catalogHealthQuery.data.total_materials} materials in catalog · {catalogHealthQuery.data.references_in_operations} referenced by feeding data
+                    {catalogHealthQuery.data.missing_in_catalog > 0
+                      ? ` · ${catalogHealthQuery.data.missing_in_catalog} seen in feeding data but missing from the catalog`
+                      : ' · none missing'}
+                  </Typography>
+                ) : null}
+              </Box>
+              {catalogHealthQuery.data && catalogHealthQuery.data.missing_in_catalog > 0 && (
+                <Chip color="warning" label={`${catalogHealthQuery.data.missing_in_catalog} missing`} />
+              )}
+              <Button
+                variant="outlined"
+                disabled={rebuildCatalogMutation.isPending || !catalogHealthQuery.data || catalogHealthQuery.data.missing_in_catalog === 0}
+                onClick={() => rebuildCatalogMutation.mutate()}
+              >
+                {rebuildCatalogMutation.isPending ? 'Adding…' : 'Add missing materials to catalog'}
+              </Button>
+            </Stack>
+            {rebuildOutcome && (
+              <Alert severity="success" sx={{ mt: 2 }} onClose={() => setRebuildOutcome(null)}>
+                {rebuildOutcome}
+              </Alert>
+            )}
+          </Paper>
+
+          <Paper sx={{ p: 2 }}>
+            <TextField
+              label="Search material code or description"
+              value={materialSearch}
+              onChange={(e) => setMaterialSearch(e.target.value)}
+              fullWidth
+            />
+          </Paper>
+
+          <Paper>
+            {materialsQuery.isLoading ? (
+              <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}><CircularProgress /></Box>
+            ) : materialsQuery.isError ? (
+              <Alert severity="error">{apiErrorMessage(materialsQuery.error, 'Failed to load materials.')}</Alert>
+            ) : (
+              <TableContainer>
+                <Table size="small">
+                  <TableHead>
+                    <TableRow>
+                      <TableCell>Material code</TableCell>
+                      <TableCell>Description</TableCell>
+                      <TableCell>Unit</TableCell>
+                      <TableCell>Type</TableCell>
+                      <TableCell>Requested by</TableCell>
+                      <TableCell align="right">Actions</TableCell>
+                    </TableRow>
+                  </TableHead>
+                  <TableBody>
+                    {filteredMaterialRows.map((row) => {
+                      const editing = editingMaterialCode === row.material_code;
+                      return (
+                        <TableRow key={row.material_code} hover>
+                          <TableCell>{row.material_code}</TableCell>
+                          <TableCell>{editing ? (
+                            <TextField size="small" value={materialDraft?.description ?? ''} onChange={(e) => setMaterialDraft((p) => p ? { ...p, description: e.target.value } : p)} sx={{ width: 260 }} />
+                          ) : (row.description ?? '—')}</TableCell>
+                          <TableCell>{editing ? (
+                            <TextField size="small" value={materialDraft?.uom ?? ''} onChange={(e) => setMaterialDraft((p) => p ? { ...p, uom: e.target.value } : p)} sx={{ width: 100 }} />
+                          ) : (row.uom ?? (
+                            <Chip size="small" color="warning" label="No unit set" />
+                          ))}</TableCell>
+                          <TableCell>{editing ? (
+                            <FormControl size="small" sx={{ width: 190 }}>
+                              <Select
+                                value={materialDraft?.material_type ?? ''}
+                                onChange={(e) => setMaterialDraft((p) => p ? { ...p, material_type: e.target.value as MaterialType | '' } : p)}
+                              >
+                                {MATERIAL_TYPE_OPTIONS.map((opt) => (
+                                  <MenuItem key={opt.value || 'none'} value={opt.value}>{opt.label}</MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          ) : (row.material_type ?? (
+                            <Chip size="small" variant="outlined" label="Not set" />
+                          ))}</TableCell>
+                          <TableCell>{editing ? (
+                            <FormControl size="small" sx={{ width: 220 }}>
+                              <Select
+                                value={materialDraft?.request_scope ?? ''}
+                                onChange={(e) => setMaterialDraft((p) => p ? { ...p, request_scope: e.target.value as RequestScope | '' } : p)}
+                              >
+                                {REQUEST_SCOPE_OPTIONS.map((opt) => (
+                                  <MenuItem key={opt.value || 'none'} value={opt.value}>{opt.label}</MenuItem>
+                                ))}
+                              </Select>
+                            </FormControl>
+                          ) : row.request_scope === 'PREP' ? (
+                            <Chip size="small" color="info" label="Preparation only" />
+                          ) : row.request_scope === 'TL' ? (
+                            <Chip size="small" color="secondary" label="Team leader only" />
+                          ) : row.request_scope === 'BOTH' ? (
+                            <Chip size="small" label="Both" />
+                          ) : (
+                            <Chip size="small" variant="outlined" label="Unclassified (both)" />
+                          )}</TableCell>
+                          <TableCell align="right">
+                            {editing ? (
+                              <Stack direction="row" spacing={1} justifyContent="flex-end">
+                                <IconButton color="primary" onClick={() => {
+                                  updateMaterialMutation.mutate({
+                                    materialCode: row.material_code,
+                                    payload: {
+                                      description: (materialDraft?.description ?? '').trim() || null,
+                                      uom: (materialDraft?.uom ?? '').trim() || null,
+                                      material_type: (materialDraft?.material_type || null) as MaterialType | null,
+                                      request_scope: (materialDraft?.request_scope || null) as RequestScope | null,
+                                    },
+                                  });
+                                }}><SaveIcon fontSize="small" /></IconButton>
+                                <IconButton onClick={() => { setEditingMaterialCode(null); setMaterialDraft(null); }}><CloseIcon fontSize="small" /></IconButton>
+                              </Stack>
+                            ) : (
+                              <IconButton onClick={() => { setEditingMaterialCode(row.material_code); setMaterialDraft({ description: row.description ?? '', uom: row.uom ?? '', material_type: row.material_type ?? '', request_scope: row.request_scope ?? '' }); }}><EditIcon fontSize="small" /></IconButton>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      );
+                    })}
+                  </TableBody>
+                </Table>
+              </TableContainer>
+            )}
+          </Paper>
+        </>
+      )}
+
       {tab === 'plan' && (
         <>
           <Alert severity="warning">Changes take effect immediately and affect live operations</Alert>
@@ -938,14 +1184,37 @@ export function ImportPage() {
             <TextField label="Material code" value={newStock.material_code} onChange={(e) => setNewStock((p) => ({ ...p, material_code: e.target.value }))} />
             {(materialHintsQuery.data ?? []).slice(0, 6).map((m) => (
               <Button key={m.material_code} size="small" onClick={() => setNewStock((p) => ({ ...p, material_code: m.material_code }))}>
-                {m.material_code}{m.description ? ` - ${m.description}` : ''}
+                {m.material_code}{m.description ? ` - ${m.description}` : ''}{m.uom ? ` (${m.uom})` : ''}
               </Button>
             ))}
+            <TextField
+              label="Unit (from material master)"
+              value={
+                !newStock.material_code.trim()
+                  ? '—'
+                  : materialHintsQuery.isFetching
+                    ? 'Looking up...'
+                    : matchedMaterial
+                      ? (selectedMaterialUom ?? 'No unit set for this material')
+                      : 'Material code not found'
+              }
+              disabled
+              helperText={
+                matchedMaterial && !selectedMaterialUom
+                  ? 'This material exists but has no unit recorded in the material master. Ask procurement/admin to set it on import, or proceed without it.'
+                  : 'Auto-filled from the material code above; not editable here.'
+              }
+            />
             <TextField label="HU" value={newStock.hu} onChange={(e) => setNewStock((p) => ({ ...p, hu: e.target.value }))} />
             <TextField label="Bin" value={newStock.storage_bin} onChange={(e) => setNewStock((p) => ({ ...p, storage_bin: e.target.value }))} />
             <TextField label="Storage type" value={newStock.storage_type} onChange={(e) => setNewStock((p) => ({ ...p, storage_type: e.target.value }))} />
             <TextField label="Batch" value={newStock.batch} onChange={(e) => setNewStock((p) => ({ ...p, batch: e.target.value }))} />
-            <TextField label="Qty" type="number" value={newStock.quantity} onChange={(e) => setNewStock((p) => ({ ...p, quantity: e.target.value }))} />
+            <TextField
+              label={selectedMaterialUom ? `Qty (${selectedMaterialUom})` : 'Qty'}
+              type="number"
+              value={newStock.quantity}
+              onChange={(e) => setNewStock((p) => ({ ...p, quantity: e.target.value }))}
+            />
           </Stack>
         </DialogContent>
         <DialogActions>

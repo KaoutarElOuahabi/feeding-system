@@ -43,6 +43,15 @@ def list_my_requests(
     return request_service.get_user_requests(db, current_user, status)
 
 
+@router.get("/requests/preparation-shared", response_model=list[RequestRead])
+def list_preparation_shared_requests(
+    status: RequestLineStatus | None = None,
+    current_user: User = Depends(require_preparer),
+    db: Session = Depends(get_db),
+) -> list[RequestRead]:
+    return request_service.get_preparation_shared_requests(db, current_user, status)
+
+
 @router.get("/requests/material-search", response_model=list[MaterialReferenceRead])
 def search_material_references(
     q: str = Query(default="", min_length=0, max_length=80),
@@ -100,6 +109,7 @@ def create_return_request(
         request_line_id=request_line_id,
         qty_to_return=payload.qty_to_return,
         cause=payload.cause,
+        vda_hu_object=payload.vda_hu_object,
         note=payload.note,
         user_id=current_user.id,
     )

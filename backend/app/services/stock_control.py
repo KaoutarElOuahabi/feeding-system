@@ -125,13 +125,13 @@ def set_restriction(db: Session, user: User, payload: RestrictionCreate) -> list
         if payload.restriction_type == "BLOCK":
             row.frozen = True
             row.manual_adjustment = Decimal("0")
-            row.comment = "Blocked (Stock Control)"
+            row.comment = payload.comment.strip() if payload.comment and payload.comment.strip() else "Blocked (Stock Control)"
         else:  # CAP: store the adjustment that caps remaining at cap_qty.
             fig = _figure(db, pid, payload.material_code)
             weekly_total = fig.qty_weekly_total if fig else 0.0
             row.frozen = False
             row.manual_adjustment = Decimal(str(payload.cap_qty)) - Decimal(str(weekly_total))
-            row.comment = f"Max cap {payload.cap_qty}/week (Stock Control)"
+            row.comment = payload.comment.strip() if payload.comment and payload.comment.strip() else f"Max cap {payload.cap_qty}/week (Stock Control)"
         row.set_by = user.id
     db.commit()
     return list_restrictions(db)
@@ -167,6 +167,7 @@ def list_restrictions(db: Session) -> list[RestrictionRow]:
             WeeklyAdjustment.material_code,
             WeeklyAdjustment.manual_adjustment,
             WeeklyAdjustment.frozen,
+            WeeklyAdjustment.comment,
         ).where(WeeklyAdjustment.week_start == wk)
     ).all()
 
@@ -189,26 +190,37 @@ def list_restrictions(db: Session) -> list[RestrictionRow]:
         all_pn_ids = {pid for pid, _pn, _line in using}
 
         # Build a per-PN restriction descriptor for this material.
-        per_pn: dict[int, tuple[str, float | None, float]] = {}
+        # tuple = (type, cap_qty, requested_used, fed_used)
+        # tuple = (type, cap_qty, requested_used, fed_used, comment)
+        per_pn: dict[int, tuple[str, float | None, float, float, str | None]] = {}
         for r in active:
             if r.material_code != code:
                 continue
             fig = planning.weekly_figures(db, r.part_number_id).get(code)
-            used = fig.qty_weekly_used if fig else 0.0
+            requested_used = fig.qty_weekly_used if fig else 0.0
+            fed_used = fig.qty_weekly_fed if fig else 0.0
             total = fig.qty_weekly_total if fig else 0.0
             if r.frozen:
-                per_pn[r.part_number_id] = ("BLOCK", None, used)
+                per_pn[r.part_number_id] = ("BLOCK", None, requested_used, fed_used, r.comment)
             else:
                 cap = max(total + float(r.manual_adjustment or 0), 0.0)
-                per_pn[r.part_number_id] = ("CAP", cap, used)
+                per_pn[r.part_number_id] = ("CAP", cap, requested_used, fed_used, r.comment)
 
         # Group identical restrictions; collapse to "All PNs" when uniform across all.
         groups: dict[tuple[str, float | None], list[int]] = {}
-        for pid, (rtype, cap, _used) in per_pn.items():
+        for pid, (rtype, cap, _requested, _fed, _comment) in per_pn.items():
             groups.setdefault((rtype, cap), []).append(pid)
 
         for (rtype, cap), pids in groups.items():
-            used_total = sum(per_pn[p][2] for p in pids)
+            requested_total = sum(per_pn[p][2] for p in pids)
+            fed_total = sum(per_pn[p][3] for p in pids)
+            pending_total = max(requested_total - fed_total, 0.0)
+            comments = sorted({
+                per_pn[p][4].strip()
+                for p in pids
+                if per_pn[p][4] is not None and per_pn[p][4].strip() != ""
+            })
+            merged_comment = comments[0] if len(comments) == 1 else ("; ".join(comments) if comments else None)
             if len(all_pn_ids) > 1 and set(pids) == all_pn_ids:
                 out.append(
                     RestrictionRow(
@@ -220,11 +232,16 @@ def list_restrictions(db: Session) -> list[RestrictionRow]:
                         scope_label="All PNs",
                         restriction_type=rtype,
                         cap_qty=cap,
-                        qty_weekly_used=used_total,
+                        qty_weekly_requested=requested_total,
+                        qty_weekly_fed=fed_total,
+                        qty_weekly_pending=pending_total,
+                        comment=merged_comment,
                     )
                 )
             else:
                 for pid in sorted(pids, key=lambda p: pn_meta.get(p, "")):
+                    requested_single = per_pn[pid][2]
+                    fed_single = per_pn[pid][3]
                     out.append(
                         RestrictionRow(
                             material_code=code,
@@ -235,7 +252,10 @@ def list_restrictions(db: Session) -> list[RestrictionRow]:
                             scope_label=pn_meta.get(pid, str(pid)),
                             restriction_type=rtype,
                             cap_qty=cap,
-                            qty_weekly_used=per_pn[pid][2],
+                            qty_weekly_requested=requested_single,
+                            qty_weekly_fed=fed_single,
+                            qty_weekly_pending=max(requested_single - fed_single, 0.0),
+                            comment=per_pn[pid][4],
                         )
                     )
     out.sort(key=lambda r: (r.material_code, r.scope_label))

@@ -28,7 +28,7 @@ from app.core.database import Base
 
 
 class RequestLineStatus(StrEnum):
-    """Lifecycle of a request line: SENT -> IN_PROGRESS -> DONE, or CANCELLED.
+    """Lifecycle of a request line: SENT -> IN_PROGRESS -> DONE, NO_STOCK, or CANCELLED.
 
     The warehouse scan is the proof of feeding: scanning HU boxes moves a line to
     IN_PROGRESS and accumulates qty_fed; the warehouse closes it with DONE. Team
@@ -38,6 +38,7 @@ class RequestLineStatus(StrEnum):
     SENT = "SENT"
     IN_PROGRESS = "IN_PROGRESS"
     DONE = "DONE"
+    NO_STOCK = "NO_STOCK"
     CANCELLED = "CANCELLED"
 
 
@@ -122,10 +123,15 @@ class RequestLine(Base):
     qty_fed: Mapped[Decimal] = mapped_column(
         Numeric(14, 3), nullable=False, server_default=text("0")
     )
-    # SENT | IN_PROGRESS | DONE | CANCELLED
+    # SENT | IN_PROGRESS | DONE | NO_STOCK | CANCELLED
     status: Mapped[str] = mapped_column(
         String(15), nullable=False, server_default=text("'SENT'")
     )
+    # Warehouse shortage decision: set when WH confirms the material is not
+    # available to feed and moves the line out of the active queue.
+    no_stock_reason: Mapped[str | None] = mapped_column(String(200))
+    no_stock_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
+    no_stock_at: Mapped[datetime | None] = mapped_column(DateTime)
     storage_unit: Mapped[str | None] = mapped_column(String(30))  # last bin scanned
     prepared_by: Mapped[int | None] = mapped_column(ForeignKey("users.id"))
     prepared_at: Mapped[datetime | None] = mapped_column(DateTime)

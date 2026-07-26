@@ -41,6 +41,7 @@ class MaterialReferenceRead(BaseModel):
 class ReturnRequestCreate(BaseModel):
     qty_to_return: float = Field(..., gt=0)
     cause: str = Field(..., min_length=1, max_length=80)
+    vda_hu_object: str = Field(..., min_length=1, max_length=120)
     note: str | None = None
 
 
@@ -67,6 +68,8 @@ class RequestRead(BaseModel):
     production_line_id: int
     part_number_id: int | None
     requested_by: int
+    requested_by_name: str | None = None
+    requested_by_personnel_id: str | None = None
     note: str | None
     is_planned: bool  # False = unplanned request (PN not in today's plan)
     # Procurement gate (unplanned requests only): PENDING / APPROVED / REJECTED, with

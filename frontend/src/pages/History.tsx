@@ -24,6 +24,8 @@ import {
   TextField,
   Tooltip,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import SearchIcon from '@mui/icons-material/Search';
@@ -34,18 +36,27 @@ import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type { HistoryItem, ProductionLine, RequestLineStatus } from '../api/types';
 
-type ResultFilter = 'ALL' | 'ON_TIME' | 'LATE';
+type ResultFilter = 'ALL' | 'ON_TIME' | 'LATE' | 'NO_STOCK';
+type TimeThresholdFilter = 'ALL' | 'GT_2H' | 'GT_4H';
 
 const RESULT_FILTERS: { value: ResultFilter; label: string }[] = [
   { value: 'ALL', label: 'All' },
   { value: 'ON_TIME', label: 'On time' },
   { value: 'LATE', label: 'Late' },
+  { value: 'NO_STOCK', label: 'No stock' },
+];
+
+const TIME_FILTERS: { value: TimeThresholdFilter; label: string; minHours: number | null }[] = [
+  { value: 'ALL', label: 'All time-taken', minHours: null },
+  { value: 'GT_2H', label: '>= 2h', minHours: 2 },
+  { value: 'GT_4H', label: '>= 4h', minHours: 4 },
 ];
 
 const STATUS_LABEL: Record<RequestLineStatus, string> = {
   SENT: 'Sent',
   IN_PROGRESS: 'Preparing',
   DONE: 'Done',
+  NO_STOCK: 'No stock',
   CANCELLED: 'Cancelled',
 };
 
@@ -53,6 +64,7 @@ const STATUS_COLOR: Record<RequestLineStatus, ChipProps['color']> = {
   SENT: 'info',
   IN_PROGRESS: 'warning',
   DONE: 'success',
+  NO_STOCK: 'error',
   CANCELLED: 'default',
 };
 
@@ -86,9 +98,17 @@ function formatQty(qty: number, uom: string | null): string {
   return `${qty} ${uom ?? 'pc'}`;
 }
 
+function compactList(values: string[], maxItems = 3): string {
+  if (values.length <= maxItems) return values.join(', ');
+  const shown = values.slice(0, maxItems).join(', ');
+  return `${shown} +${values.length - maxItems} more`;
+}
+
 function shiftLocalISODate(iso: string, days: number): string {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) return iso;
   const [y, m, d] = iso.split('-').map(Number);
   const date = new Date(y, m - 1, d);
+  if (Number.isNaN(date.getTime())) return iso;
   date.setDate(date.getDate() + days);
   const yy = date.getFullYear();
   const mm = String(date.getMonth() + 1).padStart(2, '0');
@@ -97,10 +117,15 @@ function shiftLocalISODate(iso: string, days: number): string {
 }
 
 export function History() {
-  const [day, setDay] = useState(() => todayLocalISO());
+  const theme = useTheme();
+  const isPhone = useMediaQuery(theme.breakpoints.down('md'));
+  const [dateFrom, setDateFrom] = useState(() => todayLocalISO());
+  const [dateTo, setDateTo] = useState(() => todayLocalISO());
   const [lineId, setLineId] = useState<number | ''>('');
   const [result, setResult] = useState<ResultFilter>('ALL');
+  const [timeFilter, setTimeFilter] = useState<TimeThresholdFilter>('ALL');
   const [search, setSearch] = useState('');
+  const compact = isPhone;
 
   const linesQuery = useQuery({
     queryKey: ['production-lines'],
@@ -111,11 +136,15 @@ export function History() {
   });
 
   const historyQuery = useQuery({
-    queryKey: ['history', day, lineId, result],
+    queryKey: ['history', dateFrom, dateTo, lineId, result, timeFilter],
     queryFn: async () => {
-      const params: Record<string, string | number> = { day };
+      const params: Record<string, string | number> = {};
+      if (dateFrom !== '') params.day_from = dateFrom;
+      if (dateTo !== '') params.day_to = dateTo;
       if (lineId !== '') params.line_id = lineId;
       if (result !== 'ALL') params.result = result;
+      const minHours = TIME_FILTERS.find((f) => f.value === timeFilter)?.minHours;
+      if (minHours !== null && minHours !== undefined) params.min_time_taken_hours = minHours;
       const { data } = await apiClient.get<HistoryItem[]>('/warehouse/history', { params });
       return data;
     },
@@ -129,9 +158,27 @@ export function History() {
     const term = search.trim().toLowerCase();
     if (term === '') return allRows;
     return allRows.filter((item) =>
-      `${item.material_code} ${item.material_desc ?? ''}`.toLowerCase().includes(term),
+      `${item.material_code} ${item.material_desc ?? ''} ${item.production_line} ${item.part_number ?? ''}`
+        .toLowerCase()
+        .includes(term),
     );
   }, [allRows, search]);
+
+  const totalRows = rows.length;
+
+  function clearDateFilter() {
+    setDateFrom('');
+    setDateTo('');
+  }
+
+  function clearAllFilters() {
+    setDateFrom('');
+    setDateTo('');
+    setLineId('');
+    setResult('ALL');
+    setTimeFilter('ALL');
+    setSearch('');
+  }
 
   function handleLineChange(event: SelectChangeEvent<number>) {
     const value = event.target.value;
@@ -151,31 +198,50 @@ export function History() {
       </Box>
 
       {/* Filters */}
-      <Paper sx={{ p: 3 }}>
-        <Stack direction={{ xs: 'column', md: 'row' }} spacing={2} alignItems={{ md: 'center' }}>
-          <Stack direction="row" spacing={0.5} alignItems="center">
-            <Tooltip title="Previous day">
+      <Paper sx={{ p: 2 }}>
+        <Stack spacing={1.25}>
+          <Stack direction="row" spacing={1} alignItems="center" useFlexGap flexWrap="wrap">
+            <Tooltip title="Shift range one day back">
               <IconButton
                 size="small"
-                onClick={() => setDay((current) => shiftLocalISODate(current, -1))}
+                onClick={() => {
+                  if (!dateFrom || !dateTo) return;
+                  setDateFrom((current) => shiftLocalISODate(current, -1));
+                  setDateTo((current) => shiftLocalISODate(current, -1));
+                }}
+                disabled={!dateFrom || !dateTo}
               >
                 <ChevronLeftIcon fontSize="small" />
               </IconButton>
             </Tooltip>
             <TextField
-              label="Date"
+              label="Date from"
               type="date"
-              value={day}
-              onChange={(e) => setDay(e.target.value)}
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
               InputLabelProps={{ shrink: true }}
-              sx={{ minWidth: 180 }}
+              size="small"
+              sx={{ width: { xs: '100%', sm: 170 } }}
+            />
+            <TextField
+              label="Date to"
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+              InputLabelProps={{ shrink: true }}
+              size="small"
+              sx={{ width: { xs: '100%', sm: 170 } }}
             />
             <Tooltip title="Next day">
               <span>
                 <IconButton
                   size="small"
-                  onClick={() => setDay((current) => shiftLocalISODate(current, 1))}
-                  disabled={day >= todayLocalISO()}
+                  onClick={() => {
+                    if (!dateFrom || !dateTo) return;
+                    setDateFrom((current) => shiftLocalISODate(current, 1));
+                    setDateTo((current) => shiftLocalISODate(current, 1));
+                  }}
+                  disabled={!dateFrom || !dateTo || dateTo >= todayLocalISO()}
                 >
                   <ChevronRightIcon fontSize="small" />
                 </IconButton>
@@ -184,14 +250,28 @@ export function History() {
             <Button
               size="small"
               variant="outlined"
-              onClick={() => setDay(todayLocalISO())}
-              disabled={day === todayLocalISO()}
+              onClick={() => {
+                setDateFrom(todayLocalISO());
+                setDateTo(todayLocalISO());
+              }}
+              disabled={dateFrom === todayLocalISO() && dateTo === todayLocalISO()}
               sx={{ whiteSpace: 'nowrap' }}
             >
               Today
             </Button>
+            <Button
+              size="small"
+              variant="outlined"
+              onClick={clearDateFilter}
+              disabled={dateFrom === '' && dateTo === ''}
+              sx={{ whiteSpace: 'nowrap' }}
+            >
+              Clear date
+            </Button>
           </Stack>
-          <FormControl sx={{ minWidth: 200 }}>
+
+          <Stack direction="row" spacing={1.5} alignItems="center" useFlexGap flexWrap="wrap">
+            <FormControl size="small" sx={{ minWidth: 160 }}>
             <InputLabel id="hist-line-label" shrink>
               Line
             </InputLabel>
@@ -214,8 +294,8 @@ export function History() {
                 </MenuItem>
               ))}
             </Select>
-          </FormControl>
-          <FormControl sx={{ minWidth: 160 }}>
+            </FormControl>
+            <FormControl size="small" sx={{ minWidth: 140 }}>
             <InputLabel id="hist-result-label">Result</InputLabel>
             <Select<ResultFilter>
               labelId="hist-result-label"
@@ -229,21 +309,42 @@ export function History() {
                 </MenuItem>
               ))}
             </Select>
-          </FormControl>
-          <TextField
-            placeholder="Search material code or description…"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            autoComplete="off"
-            sx={{ flexGrow: 1, minWidth: 240 }}
-            InputProps={{
-              startAdornment: (
-                <InputAdornment position="start">
-                  <SearchIcon />
-                </InputAdornment>
-              ),
-            }}
-          />
+            </FormControl>
+            <FormControl size="small" sx={{ minWidth: 170 }}>
+            <InputLabel id="hist-time-label">Time taken</InputLabel>
+            <Select<TimeThresholdFilter>
+              labelId="hist-time-label"
+              label="Time taken"
+              value={timeFilter}
+              onChange={(e) => setTimeFilter(e.target.value as TimeThresholdFilter)}
+            >
+              {TIME_FILTERS.map((option) => (
+                <MenuItem key={option.value} value={option.value}>
+                  {option.label}
+                </MenuItem>
+              ))}
+            </Select>
+            </FormControl>
+            <TextField
+              size="small"
+              placeholder="Search material, description, line or part number…"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              autoComplete="off"
+              sx={{ flexGrow: 1, minWidth: 240 }}
+              InputProps={{
+                startAdornment: (
+                  <InputAdornment position="start">
+                    <SearchIcon />
+                  </InputAdornment>
+                ),
+              }}
+            />
+            <Chip variant="outlined" label={`Rows: ${totalRows}`} />
+            <Button size="small" variant="outlined" onClick={clearAllFilters}>
+              Clear all
+            </Button>
+          </Stack>
         </Stack>
       </Paper>
 
@@ -262,40 +363,65 @@ export function History() {
           <Box sx={{ py: 6, textAlign: 'center' }}>
             <Typography color="text.secondary">
               {allRows.length === 0
-                ? 'No feeding history for this day and filters.'
+                ? 'No feeding history for selected filters.'
                 : 'No rows match your search.'}
             </Typography>
           </Box>
         ) : (
-          <TableContainer>
-            <Table size="small">
+          <TableContainer sx={{ maxHeight: '62vh', overflowY: 'auto' }}>
+            <Table
+              stickyHeader
+              size="small"
+              sx={{
+                '& th, & td': {
+                  py: compact ? 0.6 : 0.9,
+                  px: compact ? 0.9 : 1.25,
+                  verticalAlign: 'top',
+                },
+              }}
+            >
               <TableHead>
                 <TableRow
                   sx={{
-                    bgcolor: '#E8F5E9',
+                    bgcolor: '#DCE6EE',
                     '& th': {
-                      fontWeight: 700,
-                      color: '#2E4A3F',
+                      fontWeight: 800,
+                      color: '#1F3A4D',
+                      fontSize: '0.78rem',
+                      letterSpacing: '0.03em',
+                      borderBottom: '1px solid #C7D3DE',
+                      backgroundColor: '#DCE6EE',
                     },
                   }}
                 >
                   <TableCell>Material</TableCell>
-                  <TableCell>Line / PN</TableCell>
+                  {!compact && <TableCell>Line / PN</TableCell>}
                   <TableCell align="right">Req</TableCell>
                   <TableCell align="right">Fed</TableCell>
-                  <TableCell>Requested By</TableCell>
-                  <TableCell>Fed By</TableCell>
-                  <TableCell>Batches</TableCell>
+                  {!compact && <TableCell>Requested By</TableCell>}
+                  {!compact && <TableCell>Fed By</TableCell>}
+                  <TableCell>HUs / Batches</TableCell>
                   <TableCell>Requested At</TableCell>
                   <TableCell>Fed At</TableCell>
-                  <TableCell>Confirmed At</TableCell>
+                  {!compact && <TableCell>Confirmed At</TableCell>}
                   <TableCell>Time Taken</TableCell>
                   <TableCell>Result</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {rows.map((item) => (
-                  <TableRow key={item.request_line_id} hover>
+                  <TableRow
+                    key={item.request_line_id}
+                    hover
+                    sx={
+                      item.status === 'NO_STOCK'
+                        ? {
+                            bgcolor: '#FFF3E0',
+                            '&:hover': { bgcolor: '#FFE0B2' },
+                          }
+                        : undefined
+                    }
+                  >
                     <TableCell>
                       <Typography variant="body2" fontWeight={600}>
                         {item.material_code}
@@ -306,37 +432,56 @@ export function History() {
                         </Typography>
                       )}
                     </TableCell>
-                    <TableCell>
-                      <Typography variant="body2">{item.production_line}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        {item.part_number ?? '—'}
-                      </Typography>
-                      {!item.is_planned && (
-                        <Box sx={{ mt: 0.5 }}>
-                          <Chip size="small" color="warning" variant="outlined" label="Unplanned" />
-                        </Box>
-                      )}
-                    </TableCell>
+                    {!compact && (
+                      <TableCell>
+                        <Typography variant="body2">{item.production_line}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          {item.part_number ?? '—'}
+                        </Typography>
+                        {!item.is_planned && (
+                          <Box sx={{ mt: 0.5 }}>
+                            <Chip size="small" color="warning" variant="outlined" label="Unplanned" />
+                          </Box>
+                        )}
+                      </TableCell>
+                    )}
                     <TableCell align="right">{formatQty(item.qty_requested, item.uom)}</TableCell>
                     <TableCell align="right">{formatQty(item.qty_fed, item.uom)}</TableCell>
-                    <TableCell>
-                      <Typography variant="body2">{item.requested_by_name}</Typography>
-                      <Typography variant="caption" color="text.secondary">
-                        ID {item.requested_by_personnel_id}
-                      </Typography>
-                    </TableCell>
-                    <TableCell>
-                      {item.fed_by.length > 0 ? (
-                        item.fed_by.join(', ')
-                      ) : (
-                        <Typography variant="body2" color="text.secondary">
-                          —
+                    {!compact && (
+                      <TableCell>
+                        <Typography variant="body2">{item.requested_by_name}</Typography>
+                        <Typography variant="caption" color="text.secondary">
+                          ID {item.requested_by_personnel_id}
                         </Typography>
-                      )}
-                    </TableCell>
-                    <TableCell sx={{ maxWidth: 200 }}>
-                      {item.batches.length > 0 ? (
-                        <Typography variant="caption">{item.batches.join(', ')}</Typography>
+                      </TableCell>
+                    )}
+                    {!compact && (
+                      <TableCell>
+                        {item.fed_by.length > 0 ? (
+                          item.fed_by.join(', ')
+                        ) : (
+                          <Typography variant="body2" color="text.secondary">
+                            —
+                          </Typography>
+                        )}
+                      </TableCell>
+                    )}
+                    <TableCell sx={{ maxWidth: 220 }}>
+                      {item.hus.length > 0 || item.batches.length > 0 ? (
+                        <Stack spacing={0.25}>
+                          {item.hus.length > 0 && (
+                            <Tooltip title={item.hus.join(', ')}>
+                              <Typography variant="caption">HU: {compactList(item.hus)}</Typography>
+                            </Tooltip>
+                          )}
+                          {item.batches.length > 0 && (
+                            <Tooltip title={item.batches.join(', ')}>
+                              <Typography variant="caption" color="text.secondary">
+                                Batch: {compactList(item.batches)}
+                              </Typography>
+                            </Tooltip>
+                          )}
+                        </Stack>
                       ) : (
                         <Typography variant="body2" color="text.secondary">
                           —
@@ -345,7 +490,7 @@ export function History() {
                     </TableCell>
                     <TableCell>{formatTimestamp(item.requested_at)}</TableCell>
                     <TableCell>{formatTimestamp(item.fed_at)}</TableCell>
-                    <TableCell>{formatTimestamp(item.received_at)}</TableCell>
+                    {!compact && <TableCell>{formatTimestamp(item.received_at)}</TableCell>}
                     <TableCell>{formatDuration(item.time_taken_seconds)}</TableCell>
                     <TableCell>
                       <Stack spacing={0.5} alignItems="flex-start">
@@ -360,7 +505,11 @@ export function History() {
                           />
                         )}
                         {item.result === null && (
-                          <Chip size="small" variant="outlined" label="Not fed" />
+                          <Chip
+                            size="small"
+                            variant="outlined"
+                            label={item.status === 'NO_STOCK' ? 'No stock' : 'Not fed'}
+                          />
                         )}
                         <Chip
                           size="small"

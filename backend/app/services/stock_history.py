@@ -14,7 +14,7 @@ exact for the current week and approximate for past weeks — the fed-vs-plan
 comparison, however, is exact for any week (it reads that week's scans and plan).
 """
 
-from datetime import date, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -26,9 +26,35 @@ from app.models.stock import Stock
 from app.schemas.stock import StockHistory, StockHistoryRow
 
 
+_META_CHUNK_SIZE = 500
+
+
+def _load_material_meta(db: Session, codes: set[str]) -> dict[str, tuple[str | None, str | None]]:
+    """Load material description/uom in safe chunks.
+
+    Large historical datasets can exceed SQLite's host-parameter limit when a
+    single IN (...) list is too long. Chunking keeps the query reliable across
+    both SQLite and PostgreSQL deployments.
+    """
+    if not codes:
+        return {}
+
+    code_list = sorted(codes)
+    meta: dict[str, tuple[str | None, str | None]] = {}
+    for i in range(0, len(code_list), _META_CHUNK_SIZE):
+        chunk = code_list[i : i + _META_CHUNK_SIZE]
+        for code, desc, uom in db.execute(
+            select(Material.material_code, Material.description, Material.uom).where(
+                Material.material_code.in_(chunk)
+            )
+        ).all():
+            meta[code] = (desc, uom)
+    return meta
+
+
 def stock_history(db: Session, week: date | None = None) -> StockHistory:
     """Per-material starting/fed/remaining + weekly plan for the week of ``week``."""
-    today = datetime.utcnow().date()
+    today = datetime.now(UTC).date()
     wk = week_start(week or today)
     plan_start, plan_end = plan_week_range(wk)
     fed_start = datetime.combine(wk, time.min)
@@ -73,14 +99,7 @@ def stock_history(db: Session, week: date | None = None) -> StockHistory:
     if not codes:
         return StockHistory(week_start=wk, rows=[])
 
-    meta = {
-        code: (desc, uom)
-        for code, desc, uom in db.execute(
-            select(Material.material_code, Material.description, Material.uom).where(
-                Material.material_code.in_(codes)
-            )
-        ).all()
-    }
+    meta = _load_material_meta(db, codes)
 
     rows: list[StockHistoryRow] = []
     for code in codes:

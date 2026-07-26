@@ -38,7 +38,10 @@ class RestrictionRow(BaseModel):
     scope_label: str  # "All PNs" or a specific part number
     restriction_type: str  # "BLOCK" | "CAP"
     cap_qty: float | None  # weekly maximum when CAP
-    qty_weekly_used: float  # already requested this week (for the "X used" hint)
+    qty_weekly_requested: float  # requested this week (non-cancelled)
+    qty_weekly_fed: float  # physically fed this week (hard cap consumption)
+    qty_weekly_pending: float  # requested but not yet fed
+    comment: str | None = None
 
 
 class RestrictionCreate(BaseModel):
@@ -49,6 +52,7 @@ class RestrictionCreate(BaseModel):
     part_number_id: int | None = None
     restriction_type: str = Field(..., pattern="^(BLOCK|CAP)$")
     cap_qty: float | None = Field(default=None, ge=0)  # required when type == CAP
+    comment: str | None = None
 
 
 class RestrictionRemove(BaseModel):

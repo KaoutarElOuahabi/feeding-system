@@ -1,4 +1,4 @@
-"""Warehouse/logistics endpoints (logistics role only)."""
+"""Warehouse/logistics endpoints (with procurement gates where needed)."""
 
 from datetime import date
 
@@ -14,6 +14,8 @@ from app.schemas.warehouse import (
     HistoryItem,
     ManualBoxRequest,
     MaterialKpiRead,
+    NoStockHistoryItem,
+    NoStockMarkRequest,
     UnplannedApproveRequest,
     ReturnRejectRequest,
     ScanEditRequest,
@@ -29,8 +31,9 @@ from app.services import warehouse as warehouse_service
 
 require_logistics = require_role("logistics")
 # Reading the queue is also allowed for procurement/admin so they can see and act
-# on the Unplanned tab (approve/reject). Feeding (scan/manual/done) stays logistics.
+# on the Unplanned tab (approve/reject). Feeding (scan/done) stays logistics.
 require_queue_read = require_role("logistics", "procurement", "admin")
+require_procurement_or_admin = require_role("procurement", "admin")
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 
@@ -82,13 +85,34 @@ def list_pending_unplanned_requests(
 @router.get("/history", response_model=list[HistoryItem])
 def get_history(
     day: date | None = None,
+    day_from: date | None = None,
+    day_to: date | None = None,
     line_id: int | None = None,
-    result: str | None = None,  # "ON_TIME" | "LATE" to filter, else all
+    result: str | None = None,  # "ON_TIME" | "LATE" | "NO_STOCK" to filter
+    min_time_taken_hours: float | None = None,
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> list[HistoryItem]:
     """Read-only feeding history for a day: who requested, who fed, when, on-time."""
-    return warehouse_service.get_history(db, day, line_id, result)
+    return warehouse_service.get_history(
+        db,
+        day=day,
+        day_from=day_from,
+        day_to=day_to,
+        line_id=line_id,
+        result=result,
+        min_time_taken_hours=min_time_taken_hours,
+    )
+
+
+@router.get("/no-stock-history", response_model=list[NoStockHistoryItem])
+def get_no_stock_history(
+    day: date | None = None,
+    line_id: int | None = None,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> list[NoStockHistoryItem]:
+    return warehouse_service.list_no_stock_history(db, day, line_id)
 
 
 @router.get("/feed-history", response_model=list[FeedHistoryRow])
@@ -120,6 +144,7 @@ def scan(
         payload.qty,
         payload.line_id,
         payload.part_number_id,
+        payload.allow_over_feed,
     )
 
 
@@ -129,15 +154,15 @@ def scan(
 def add_manual_box(
     request_line_id: int,
     payload: ManualBoxRequest,
-    current_user: User = Depends(require_logistics),
+    current_user: User = Depends(require_procurement_or_admin),
     db: Session = Depends(get_db),
 ) -> ScanResult:
-    """Feed a manually-entered box (HU + qty) for stock not in the FIFO list.
+    """Feed a manually-entered box (HU + batch + qty) via procurement control.
 
     Same over-feed guard as a normal scan — capped to the line's remaining need.
     """
     return warehouse_service.add_manual_box(
-        db, current_user, request_line_id, payload.hu, payload.qty
+        db, current_user, request_line_id, payload.hu, payload.batch, payload.qty
     )
 
 
@@ -174,6 +199,19 @@ def mark_done(
 ) -> RequestLineRead:
     """Close a request line — the warehouse decides it has fed enough."""
     return warehouse_service.mark_done(db, current_user, request_line_id)
+
+
+@router.patch(
+    "/request-lines/{request_line_id}/no-stock", response_model=RequestLineRead
+)
+def mark_no_stock(
+    request_line_id: int,
+    payload: NoStockMarkRequest,
+    current_user: User = Depends(require_logistics),
+    db: Session = Depends(get_db),
+) -> RequestLineRead:
+    """Move a line out of queue when warehouse confirms no stock."""
+    return warehouse_service.mark_no_stock(db, current_user, request_line_id, payload.reason)
 
 
 @router.post("/scans/{scan_id}/undo", response_model=UndoResult)

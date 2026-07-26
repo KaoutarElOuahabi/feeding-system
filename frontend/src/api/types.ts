@@ -143,7 +143,10 @@ export interface StockRestriction {
   scope_label: string; // "All PNs" or a specific part number
   restriction_type: RestrictionType;
   cap_qty: number | null;
-  qty_weekly_used: number;
+  qty_weekly_requested: number;
+  qty_weekly_fed: number;
+  qty_weekly_pending: number;
+  comment?: string | null;
 }
 
 export interface RestrictionPnOption {
@@ -164,11 +167,12 @@ export interface RestrictionCreate {
   part_number_id?: number | null;
   restriction_type: RestrictionType;
   cap_qty?: number | null;
+  comment?: string | null;
 }
 
 // ---- Requests ----
 
-export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'DONE' | 'CANCELLED';
+export type RequestLineStatus = 'SENT' | 'IN_PROGRESS' | 'DONE' | 'NO_STOCK' | 'CANCELLED';
 
 export interface RequestLine {
   id: number;
@@ -192,6 +196,8 @@ export interface ProductionRequest {
   production_line_id: number;
   part_number_id: number | null;
   requested_by: number;
+  requested_by_name?: string | null;
+  requested_by_personnel_id?: string | null;
   note: string | null;
   is_planned: boolean; // false = unplanned request (PN not in this week's plan)
   unplanned_status: UnplannedStatus | null; // procurement gate (unplanned only)
@@ -218,6 +224,7 @@ export interface RequestCreate {
 export interface ReturnRequestCreate {
   qty_to_return: number;
   cause: string;
+  vda_hu_object: string;
   note?: string | null;
 }
 
@@ -270,6 +277,32 @@ export interface WarehouseQueueItem {
   note: string | null;
   actioned_by_name: string | null;
   actioned_at: string | null;
+  no_stock_reason: string | null;
+  no_stock_by_name: string | null;
+  no_stock_at: string | null;
+}
+
+export interface NoStockMarkRequest {
+  reason: string;
+}
+
+export interface NoStockHistoryItem {
+  request_line_id: number;
+  request_id: number;
+  production_line_id: number;
+  production_line: string;
+  part_number: string | null;
+  material_code: string;
+  material_desc: string | null;
+  uom: string | null;
+  qty_requested: number;
+  qty_fed: number;
+  requested_by_name: string;
+  requested_by_personnel_id: string;
+  requested_at: string;
+  no_stock_reason: string;
+  no_stock_by_name: string | null;
+  no_stock_at: string;
 }
 
 export interface MaterialKpi {
@@ -286,6 +319,7 @@ export interface ScanRequest {
   qty?: number | null; // optional partial; defaults to the whole box
   line_id?: number | null; // disambiguate when the material is open on several lines
   part_number_id?: number | null;
+  allow_over_feed?: boolean; // MOQ override: feed past what the line still needs
 }
 
 export interface ScanResult {
@@ -310,6 +344,7 @@ export interface ScanResult {
 // stock not in the latest LT10 import. Still capped by the over-feed guard.
 export interface ManualBoxRequest {
   hu: string;
+  batch: string;
   qty: number;
 }
 
@@ -441,7 +476,7 @@ export interface MaterialFreezeSet {
 
 // ---- Imports (Stage E) ----
 
-export type ImportType = 'plan' | 'lt10';
+export type ImportType = 'plan' | 'lt10' | 'materials';
 
 // Result of one successful upload.
 export interface ImportResult {
@@ -528,6 +563,31 @@ export interface StockManageUpdate {
   batch?: string;
 }
 
+export type MaterialType = 'FERT' | 'HALB' | 'ROH';
+export type RequestScope = 'PREP' | 'TL' | 'BOTH';
+
+export interface MaterialManageRow {
+  material_code: string;
+  description: string | null;
+  uom: string | null;
+  material_type: MaterialType | null;
+  request_scope: RequestScope | null;
+}
+
+export interface MaterialManageList {
+  items: MaterialManageRow[];
+  total: number;
+  page: number;
+  page_size: number;
+}
+
+export interface MaterialManageUpdate {
+  description?: string | null;
+  uom?: string | null;
+  material_type?: MaterialType | null;
+  request_scope?: RequestScope | null;
+}
+
 export interface PlanManageRow {
   id: number;
   plan_date: string;
@@ -591,6 +651,7 @@ export interface HistoryItem {
   requested_by_name: string;
   requested_by_personnel_id: string;
   fed_by: string[]; // who physically scanned/fed it
+  hus: string[]; // HUs scanned/fed for this line
   batches: string[]; // batch numbers fed
   requested_at: string;
   fed_at: string | null; // time of the last scan (~ when feeding finished)

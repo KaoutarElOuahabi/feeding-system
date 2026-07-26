@@ -55,6 +55,7 @@ export function StockControl() {
   const [pnChoice, setPnChoice] = useState<string>(ALL_PNS); // ALL_PNS or a PN id
   const [type, setType] = useState<RestrictionType>('BLOCK');
   const [capQty, setCapQty] = useState('');
+  const [note, setNote] = useState('');
 
   const materialCode = selected?.material_code ?? null;
 
@@ -104,6 +105,7 @@ export function StockControl() {
       setPnChoice(ALL_PNS);
       setType('BLOCK');
       setCapQty('');
+      setNote('');
     },
     onError: (error) =>
       setToast({ msg: apiErrorMessage(error, 'Failed to save restriction.'), severity: 'error' }),
@@ -145,6 +147,7 @@ export function StockControl() {
       part_number_id: pnChoice === ALL_PNS ? null : Number(pnChoice),
       restriction_type: type,
       cap_qty: type === 'CAP' ? Number(capQty) : null,
+      comment: note.trim() === '' ? null : note.trim(),
     });
   }
 
@@ -155,8 +158,8 @@ export function StockControl() {
           Stock Control
         </Typography>
         <Typography color="text.secondary">
-          Block a material so team leaders can't request it, or cap how much can be requested per
-          week. Restrictions apply to the current week and reset when the new plan is imported.
+          Block a material so users can't request it, or cap weekly consumption. CAP uses fed
+          quantity as the hard limiter and also shows pending requested quantity.
         </Typography>
       </Box>
 
@@ -229,6 +232,15 @@ export function StockControl() {
             />
           )}
 
+          <TextField
+            label="Procurement note (shown to requester)"
+            value={note}
+            onChange={(e) => setNote(e.target.value)}
+            multiline
+            minRows={2}
+            placeholder="Example: Over in WIP, please consume existing stock first. New stock expected on 14/08/2026."
+          />
+
           <Box>
             <Button
               variant="contained"
@@ -298,14 +310,28 @@ export function StockControl() {
                     <TableCell>{r.scope_label}</TableCell>
                     <TableCell>
                       {r.restriction_type === 'BLOCK' ? (
-                        <Chip size="small" color="error" icon={<BlockIcon />} label="Blocked" />
+                        <Stack spacing={0.5} alignItems="flex-start">
+                          <Chip size="small" color="error" icon={<BlockIcon />} label="Blocked" />
+                          {r.comment && (
+                            <Typography variant="caption" color="text.secondary">
+                              {r.comment}
+                            </Typography>
+                          )}
+                        </Stack>
                       ) : (
-                        <Chip
-                          size="small"
-                          color="warning"
-                          icon={<SpeedIcon />}
-                          label={`Max ${r.cap_qty ?? 0}/week · ${r.qty_weekly_used} used`}
-                        />
+                        <Stack spacing={0.5} alignItems="flex-start">
+                          <Chip
+                            size="small"
+                            color="warning"
+                            icon={<SpeedIcon />}
+                            label={`Max ${r.cap_qty ?? 0}/week · fed ${r.qty_weekly_fed} · pending ${r.qty_weekly_pending}`}
+                          />
+                          {r.comment && (
+                            <Typography variant="caption" color="text.secondary">
+                              {r.comment}
+                            </Typography>
+                          )}
+                        </Stack>
                       )}
                     </TableCell>
                     <TableCell align="right">

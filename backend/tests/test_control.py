@@ -159,6 +159,25 @@ def test_freeze_blocks_unplanned_request(client, seed_users, catalog):
     assert "frozen" in blocked.json()["detail"].lower()
 
 
+def test_freeze_blocks_preparer_request(client, seed_users, catalog, make_user):
+    """Preparer demand must also respect procurement freeze for the material."""
+    make_user("8100", "preparer")
+
+    client.post(
+        "/control/material-freeze",
+        json={"material_code": "M1", "frozen": True},
+        headers=_auth(client, "1000"),
+    )
+
+    blocked = client.post(
+        "/requests/preparation",
+        json={"material_code": "M1", "quantity": 5},
+        headers=_auth(client, "8100"),
+    )
+    assert blocked.status_code == 400
+    assert "frozen" in blocked.json()["detail"].lower()
+
+
 def test_control_requires_admin_or_procurement(client, seed_users, catalog):
     assert client.get("/control/materials", headers=_auth(client, "5260")).status_code == 403
     assert client.get("/control/materials", headers=_auth(client, "9001")).status_code == 403

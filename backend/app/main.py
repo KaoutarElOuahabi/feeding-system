@@ -24,6 +24,7 @@ from app.routers import (
     imports,
     lines,
     materials,
+    materials_manage,
     plan_manage,
     part_numbers,
     procurement,
@@ -83,6 +84,7 @@ def create_app() -> FastAPI:
     app.include_router(imports.router)
     app.include_router(stock.router)
     app.include_router(stock_manage.router)
+    app.include_router(materials_manage.router)
     app.include_router(plan_manage.router)
     app.include_router(stock_control.router)
 

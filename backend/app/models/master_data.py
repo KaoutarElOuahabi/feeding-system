@@ -54,6 +54,20 @@ class Material(Base):
     material_code: Mapped[str] = mapped_column(String(40), primary_key=True)
     description: Mapped[str | None] = mapped_column(String(200))
     uom: Mapped[str | None] = mapped_column(String(10))  # unit of measure (PC, KG, M, L, ...)
+    # Informational classification (FERT/HALB/ROH). Does not drive any business
+    # logic — freeze/restriction scoping stays keyed by part_number + material_code.
+    material_type: Mapped[str | None] = mapped_column(String(10))
+    # Which request screen should list this material as requestable:
+    #   'PREP' -> only the preparation-area picker (needs prep/assembly into a
+    #             HALB before it can go to the line)
+    #   'TL'   -> only the team-leader picker (ready-to-use, feeds straight to
+    #             assembly)
+    #   'BOTH' -> both pickers
+    #   NULL   -> unclassified; treated as visible in BOTH pickers ("fail open"
+    #             so a not-yet-classified material is never hidden/missed) until
+    #             procurement sets it explicitly.
+    # Display-only: never affects freeze/cap/request-validation logic.
+    request_scope: Mapped[str | None] = mapped_column(String(10))
 
 
 class Bom(Base):

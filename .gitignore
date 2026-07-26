@@ -4,6 +4,19 @@
 # Local SQLite database
 *.db
 *.sqlite3
+*.db.bak*
+
+# Real production data dumps/backups — never push real employee data or
+# password hashes to source control.
+production_feeding_app_backup*.sql
+*_backup*.sql
+
+# Generated report exports (real business/production data) — not source.
+exports/
+backend/exports/
+
+# Office lock files
+~$*
 
 # Weekly planning input files (raw data, not source)
 weekly_feeding_data_*.xlsx

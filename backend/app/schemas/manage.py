@@ -39,6 +39,28 @@ class StockManageUpdate(BaseModel):
     batch: str = Field(default="", max_length=40)
 
 
+class MaterialManageRow(BaseModel):
+    material_code: str
+    description: str | None
+    uom: str | None
+    material_type: str | None  # FERT | HALB | ROH | None
+    request_scope: str | None  # PREP | TL | BOTH | None (None = visible to both)
+
+
+class MaterialManageList(BaseModel):
+    items: list[MaterialManageRow]
+    total: int
+    page: int
+    page_size: int
+
+
+class MaterialManageUpdate(BaseModel):
+    description: str | None = Field(default=None, max_length=200)
+    uom: str | None = Field(default=None, max_length=10)
+    material_type: str | None = Field(default=None, max_length=10)
+    request_scope: str | None = Field(default=None, max_length=10)
+
+
 class PlanManageRow(BaseModel):
     id: int
     plan_date: date

@@ -107,7 +107,7 @@ def test_unplanned_approval_can_override_line_quantities(client, seed_users, cat
 
 
 def test_unplanned_line_supports_manual_box_and_done_after_approval(client, seed_users, catalog):
-    """After approval, manual box and mark done work on unplanned lines."""
+    """After approval, procurement can add manual box and warehouse can mark done."""
     body = _create_unplanned(client, catalog, "M1", qty=5)
     request_id = body["id"]
     line_id = body["lines"][0]["id"]
@@ -121,8 +121,8 @@ def test_unplanned_line_supports_manual_box_and_done_after_approval(client, seed
     # Manual box works
     manual = client.post(
         f"/warehouse/request-lines/{line_id}/manual-box",
-        json={"hu": "BOX-1", "qty": 1},
-        headers=_auth(client, "9001"),
+        json={"hu": "BOX-1", "batch": "MAN-B-UNP", "qty": 1},
+        headers=_auth(client, "1000"),
     )
     assert manual.status_code == 200, manual.text
 

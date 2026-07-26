@@ -158,8 +158,30 @@ def weekly_figures(db: Session, part_number_id: int) -> dict[str, PartMaterialPl
 
 
 def part_material_plan(db: Session, part_number_id: int) -> list[PartMaterialPlan]:
-    """Sorted list of the PN's materials with their weekly figures (no stock)."""
-    return sorted(weekly_figures(db, part_number_id).values(), key=lambda p: p.material_code)
+    """Sorted list of the PN's materials with their weekly figures (no stock).
+
+    Excludes materials classified ``request_scope='PREP'`` (preparation-only —
+    they need to be prepped into a HALB before reaching the line, so a team
+    leader shouldn't request them directly). Unclassified materials (no scope
+    set yet) stay visible here — display-only filter, never touches the weekly
+    figures/validation math above.
+    """
+    figures = weekly_figures(db, part_number_id)
+    if not figures:
+        return []
+    codes = list(figures.keys())
+    prep_only = set(
+        db.scalars(
+            select(Material.material_code).where(
+                Material.material_code.in_(codes),
+                Material.request_scope == "PREP",
+            )
+        ).all()
+    )
+    return sorted(
+        (fig for code, fig in figures.items() if code not in prep_only),
+        key=lambda p: p.material_code,
+    )
 
 
 def weekly_remaining_by_pn_material(db: Session, part_number_id: int) -> dict[str, float]:

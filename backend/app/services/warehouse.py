@@ -32,6 +32,7 @@ from app.schemas.warehouse import (
     FeedHistoryRow,
     HistoryItem,
     MaterialKpiRead,
+    NoStockHistoryItem,
     UnplannedApproveRequest,
     ScanRecord,
     ScanResult,
@@ -55,6 +56,7 @@ _FEEDING_LIMIT = timedelta(hours=2)
 _HISTORY_STATUSES = (
     RequestLineStatus.IN_PROGRESS,
     RequestLineStatus.DONE,
+    RequestLineStatus.NO_STOCK,
     RequestLineStatus.CANCELLED,
 )
 
@@ -62,6 +64,32 @@ _HISTORY_STATUSES = (
 def _utcnow_naive() -> datetime:
     # Naive UTC to match the naive DateTime columns / SQLite CURRENT_TIMESTAMP.
     return datetime.now(UTC).replace(tzinfo=None)
+
+
+def _validate_hu_not_material_code(db: Session, hu: str) -> None:
+    """Reject HUs that are actually material codes.
+
+    Scanning a material code as if it were a box barcode is a common operator/import
+    error. It can incorrectly feed a request and make the material appear already
+    fully fed.
+    """
+    normalized = hu.strip()
+    if not normalized:
+        return
+
+    material_exists = db.scalar(
+        select(Material.material_code)
+        .where(Material.material_code == normalized)
+        .limit(1)
+    )
+    if material_exists is not None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=(
+                f"HU '{normalized}' looks like a material code, not a box barcode. "
+                "Scan the actual box HU or enter a real HU value."
+            ),
+        )
 
 
 def _fifo_key(batch: str | None) -> tuple[int, int, str]:
@@ -111,6 +139,7 @@ def get_queue(
     """
     statuses = _statuses_for_filter(status)
     actioned_by_user = aliased(User)
+    no_stock_by_user = aliased(User)
     stock_summary = (
         select(
             Stock.material_code.label("material_code"),
@@ -181,6 +210,9 @@ def get_queue(
             Request.note.label("note"),
             actioned_by_user.full_name.label("actioned_by_name"),
             RequestLine.prepared_at.label("actioned_at"),
+            RequestLine.no_stock_reason.label("no_stock_reason"),
+            no_stock_by_user.full_name.label("no_stock_by_name"),
+            RequestLine.no_stock_at.label("no_stock_at"),
         )
         .join(Request, Request.id == RequestLine.request_id)
         .join(ProductionLine, ProductionLine.id == Request.production_line_id)
@@ -188,6 +220,7 @@ def get_queue(
         .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
         .join(Material, Material.material_code == RequestLine.material_code)
         .outerjoin(actioned_by_user, actioned_by_user.id == RequestLine.prepared_by)
+        .outerjoin(no_stock_by_user, no_stock_by_user.id == RequestLine.no_stock_by)
         .outerjoin(stock_summary, stock_summary.c.material_code == RequestLine.material_code)
         .outerjoin(
             planned_today,
@@ -257,6 +290,9 @@ def get_queue(
             note=row.note,
             actioned_by_name=row.actioned_by_name,
             actioned_at=row.actioned_at,
+            no_stock_reason=row.no_stock_reason,
+            no_stock_by_name=row.no_stock_by_name,
+            no_stock_at=row.no_stock_at,
         )
         for row in rows
     ]
@@ -444,6 +480,9 @@ def get_return_lines(db: Session, status_filter: str = "PENDING") -> list[Wareho
             note=row.note,
             actioned_by_name=row.actioned_by_name,
             actioned_at=row.actioned_at,
+            no_stock_reason=None,
+            no_stock_by_name=None,
+            no_stock_at=None,
         )
         for row in rows
     ]
@@ -456,6 +495,7 @@ def scan_hu(
     qty: float | None = None,
     line_id: int | None = None,
     part_number_id: int | None = None,
+    allow_over_feed: bool = False,
 ) -> ScanResult:
     """Feed one HU box into the open request line for its material.
 
@@ -463,12 +503,19 @@ def scan_hu(
     the oldest open line for that material, records a scan, adds to qty_fed, and
     decrements that HU's stock. Concurrency-safe: the stock decrement is a single
     conditional UPDATE, so two scans of the same box never double-feed.
+
+    ``allow_over_feed`` is an explicit MOQ override: when true, the over-feed
+    guard (and the "already fully fed" block) are skipped and the full attempted
+    quantity is fed, even past what the line still needs — for packs/boxes that
+    can't be split because the requester didn't know the supplier's MOQ.
     """
     user_id = user.id
     now = _utcnow_naive()
 
     # Release the auth read lock so the write below can take the lock directly.
     db.commit()
+
+    _validate_hu_not_material_code(db, hu)
 
     # The physical box: pick a positive-qty HU row first. If none exists but the
     # HU is present, it is empty; if no HU rows exist at all, it's unknown.
@@ -518,32 +565,41 @@ def scan_hu(
             f"No open request line for material {material_code}",
         )
 
-    # Over-feed guard (V1 Step 2): never feed more than this line still needs.
+    # Over-feed guard (V1 Step 2): never feed more than this line still needs,
+    # unless the operator explicitly opts in via ``allow_over_feed`` (MOQ override).
     # Cap the scan to the remaining needed qty (requested - already fed) — the
-    # excess stays in the box. A line already fully fed takes nothing more.
+    # excess stays in the box. A line already fully fed takes nothing more, unless
+    # overridden.
     needed = db.execute(
         select(RequestLine.quantity, RequestLine.qty_fed).where(RequestLine.id == target_id)
     ).one()
     remaining_needed = float(needed.quantity) - float(needed.qty_fed)
-    if remaining_needed <= _QTY_EPSILON:
+    if remaining_needed <= _QTY_EPSILON and not allow_over_feed:
         raise HTTPException(
             status.HTTP_409_CONFLICT,
             f"Request for {material_code} is already fully fed "
             f"({float(needed.qty_fed):g} of {float(needed.quantity):g}) — nothing more needed.",
         )
     attempted_qty = scan_qty
-    over_fed_capped = scan_qty > remaining_needed + _QTY_EPSILON
-    if over_fed_capped:
-        scan_qty = remaining_needed
-    qty_left_in_box = attempted_qty - scan_qty
-    capped_from = attempted_qty if over_fed_capped else None
-    capped_to = scan_qty if over_fed_capped else None
-    cap_message = None
-    if over_fed_capped:
-        cap_message = (
-            f"Box has {attempted_qty:g} units — fed only {scan_qty:g} "
-            f"(remaining needed). {qty_left_in_box:g} units remain in the box."
-        )
+    if allow_over_feed:
+        over_fed_capped = False
+        qty_left_in_box = 0.0
+        capped_from = None
+        capped_to = None
+        cap_message = None
+    else:
+        over_fed_capped = scan_qty > remaining_needed + _QTY_EPSILON
+        if over_fed_capped:
+            scan_qty = remaining_needed
+        qty_left_in_box = attempted_qty - scan_qty
+        capped_from = attempted_qty if over_fed_capped else None
+        capped_to = scan_qty if over_fed_capped else None
+        cap_message = None
+        if over_fed_capped:
+            cap_message = (
+                f"Box has {attempted_qty:g} units — fed only {scan_qty:g} "
+                f"(remaining needed). {qty_left_in_box:g} units remain in the box."
+            )
 
     db.commit()  # release the read lock before the conditional write
 
@@ -616,9 +672,10 @@ def add_manual_box(
     user: User,
     request_line_id: int,
     hu: str,
+    batch: str,
     qty: float,
 ) -> ScanResult:
-    """Feed a manually-entered box (HU + qty) into a specific request line.
+    """Feed a manually-entered box (HU + batch + qty) into a specific request line.
 
     For old/leftover stock not captured in the latest LT10 import: there's no Stock
     row to look up or decrement — the warehouse vouches for the physical box. The
@@ -630,6 +687,12 @@ def add_manual_box(
     now = _utcnow_naive()
     if qty <= 0:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Quantity must be positive")
+
+    _validate_hu_not_material_code(db, hu)
+
+    cleaned_batch = batch.strip()
+    if not cleaned_batch:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, "Batch is required")
 
     line = db.get(RequestLine, request_line_id)
     if line is None:
@@ -658,7 +721,7 @@ def add_manual_box(
             hu=hu,
             qty_scanned=scan_qty,
             storage_bin=None,
-            batch=None,
+            batch=cleaned_batch,
             scanned_by=user.id,
         )
     )
@@ -794,6 +857,37 @@ def mark_done(db: Session, user: User, request_line_id: int) -> RequestLine:
     line.prepared_by = user.id
     line.prepared_at = _utcnow_naive()
     _freeze_feed_history(db, line, user)
+    db.commit()
+    db.refresh(line)
+    return line
+
+
+def mark_no_stock(db: Session, user: User, request_line_id: int, reason: str) -> RequestLine:
+    """Mark an open line as no-stock and move it out of the active queue."""
+    line = db.get(RequestLine, request_line_id)
+    if line is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Request line not found")
+    if line.status not in _OPEN_STATUSES:
+        raise HTTPException(
+            status.HTTP_409_CONFLICT,
+            f"Cannot mark a {line.status} line as no stock",
+        )
+
+    cleaned_reason = reason.strip()
+    if not cleaned_reason:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "No-stock reason is required",
+        )
+
+    now = _utcnow_naive()
+    line.status = RequestLineStatus.NO_STOCK
+    line.no_stock_reason = cleaned_reason
+    line.no_stock_by = user.id
+    line.no_stock_at = now
+    # Keep "actioned by/at" consistent with other queue actions.
+    line.prepared_by = user.id
+    line.prepared_at = now
     db.commit()
     db.refresh(line)
     return line
@@ -1082,8 +1176,11 @@ def edit_scan(db: Session, user: User, scan_id: int, new_qty: float) -> ScanResu
 def get_history(
     db: Session,
     day: date | None = None,
+    day_from: date | None = None,
+    day_to: date | None = None,
     line_id: int | None = None,
     result: str | None = None,
+    min_time_taken_hours: float | None = None,
 ) -> list[HistoryItem]:
     """Traceability history for a day: processed lines with who/when/on-time.
 
@@ -1093,10 +1190,27 @@ def get_history(
     and an ON_TIME / LATE verdict against the 2h target. ``result`` filters to
     ON_TIME or LATE; read-only.
     """
-    if day is None:
-        day = datetime.now(UTC).date()
-    day_start = datetime.combine(day, time.min)
-    day_end = day_start + timedelta(days=1)
+    if min_time_taken_hours is not None and min_time_taken_hours < 0:
+        raise HTTPException(
+            status_code=422,
+            detail="min_time_taken_hours must be >= 0",
+        )
+
+    day_start: datetime | None = None
+    day_end: datetime | None = None
+    if day is not None:
+        day_start = datetime.combine(day, time.min)
+        day_end = day_start + timedelta(days=1)
+    elif day_from is not None or day_to is not None:
+        if day_from is not None and day_to is not None and day_from > day_to:
+            raise HTTPException(
+                status_code=422,
+                detail="day_from cannot be after day_to",
+            )
+        if day_from is not None:
+            day_start = datetime.combine(day_from, time.min)
+        if day_to is not None:
+            day_end = datetime.combine(day_to, time.min) + timedelta(days=1)
 
     stmt = (
         select(
@@ -1123,11 +1237,13 @@ def get_history(
         .join(Material, Material.material_code == RequestLine.material_code)
         .where(
             RequestLine.status.in_(_HISTORY_STATUSES),
-            Request.created_at >= day_start,
-            Request.created_at < day_end,
         )
         .order_by(Request.created_at.desc(), RequestLine.id.desc())
     )
+    if day_start is not None:
+        stmt = stmt.where(Request.created_at >= day_start)
+    if day_end is not None:
+        stmt = stmt.where(Request.created_at < day_end)
     if line_id is not None:
         stmt = stmt.where(Request.production_line_id == line_id)
     rows = db.execute(stmt).all()
@@ -1139,6 +1255,7 @@ def get_history(
     # no dependency on the live stock table.
     line_ids = [r.request_line_id for r in rows]
     feeders: dict[int, set[str]] = defaultdict(set)
+    hus: dict[int, set[str]] = defaultdict(set)
     batches: dict[int, set[str]] = defaultdict(set)
     last_scan: dict[int, datetime] = {}
     scan_rows = db.execute(
@@ -1146,6 +1263,7 @@ def get_history(
             Scan.request_line_id,
             Scan.scanned_at,
             User.full_name.label("scanner"),
+            Scan.hu,
             Scan.batch,
         )
         .join(User, User.id == Scan.scanned_by)
@@ -1153,6 +1271,8 @@ def get_history(
     ).all()
     for s in scan_rows:
         feeders[s.request_line_id].add(s.scanner)
+        if s.hu:
+            hus[s.request_line_id].add(s.hu)
         if s.batch:
             batches[s.request_line_id].add(s.batch)
         prev = last_scan.get(s.request_line_id)
@@ -1160,6 +1280,10 @@ def get_history(
             last_scan[s.request_line_id] = s.scanned_at
 
     items: list[HistoryItem] = []
+    min_seconds = (
+        float(min_time_taken_hours) * 3600.0 if min_time_taken_hours is not None else None
+    )
+    normalized_result = result.upper() if result is not None else None
     for r in rows:
         fed_at = last_scan.get(r.request_line_id)
         taken = (fed_at - r.requested_at).total_seconds() if fed_at else None
@@ -1167,7 +1291,12 @@ def get_history(
             verdict = None
         else:
             verdict = "LATE" if taken > _FEEDING_LIMIT.total_seconds() else "ON_TIME"
-        if result is not None and verdict != result:
+        if normalized_result == "NO_STOCK":
+            if r.status != RequestLineStatus.NO_STOCK:
+                continue
+        elif normalized_result is not None and verdict != normalized_result:
+            continue
+        if min_seconds is not None and (taken is None or taken < min_seconds):
             continue
         items.append(
             HistoryItem(
@@ -1183,6 +1312,7 @@ def get_history(
                 requested_by_name=r.requested_by_name,
                 requested_by_personnel_id=r.requested_by_personnel_id,
                 fed_by=sorted(feeders.get(r.request_line_id, set())),
+                hus=sorted(hus.get(r.request_line_id, set())),
                 batches=sorted(batches.get(r.request_line_id, set()), key=_fifo_key),
                 requested_at=r.requested_at,
                 fed_at=fed_at,
@@ -1194,6 +1324,78 @@ def get_history(
             )
         )
     return items
+
+
+def list_no_stock_history(
+    db: Session,
+    day: date | None = None,
+    line_id: int | None = None,
+) -> list[NoStockHistoryItem]:
+    """History of lines the warehouse explicitly marked as no-stock."""
+    no_stock_user = aliased(User)
+    stmt = (
+        select(
+            RequestLine.id.label("request_line_id"),
+            Request.id.label("request_id"),
+            Request.production_line_id.label("production_line_id"),
+            ProductionLine.name.label("production_line"),
+            PartNumber.part_number.label("part_number"),
+            RequestLine.material_code.label("material_code"),
+            Material.description.label("material_desc"),
+            Material.uom.label("uom"),
+            RequestLine.quantity.label("qty_requested"),
+            RequestLine.qty_fed.label("qty_fed"),
+            User.full_name.label("requested_by_name"),
+            User.personnel_id.label("requested_by_personnel_id"),
+            Request.created_at.label("requested_at"),
+            RequestLine.no_stock_reason.label("no_stock_reason"),
+            RequestLine.no_stock_at.label("no_stock_at"),
+            no_stock_user.full_name.label("no_stock_by_name"),
+        )
+        .join(Request, Request.id == RequestLine.request_id)
+        .join(ProductionLine, ProductionLine.id == Request.production_line_id)
+        .join(User, User.id == Request.requested_by)
+        .outerjoin(PartNumber, PartNumber.id == Request.part_number_id)
+        .join(Material, Material.material_code == RequestLine.material_code)
+        .outerjoin(no_stock_user, no_stock_user.id == RequestLine.no_stock_by)
+        .where(RequestLine.status == RequestLineStatus.NO_STOCK)
+        .order_by(RequestLine.no_stock_at.desc(), RequestLine.id.desc())
+    )
+
+    if day is not None:
+        day_start = datetime.combine(day, time.min)
+        day_end = day_start + timedelta(days=1)
+        stmt = stmt.where(
+            RequestLine.no_stock_at.is_not(None),
+            RequestLine.no_stock_at >= day_start,
+            RequestLine.no_stock_at < day_end,
+        )
+    if line_id is not None:
+        stmt = stmt.where(Request.production_line_id == line_id)
+
+    rows = db.execute(stmt).all()
+    return [
+        NoStockHistoryItem(
+            request_line_id=row.request_line_id,
+            request_id=row.request_id,
+            production_line_id=row.production_line_id,
+            production_line=row.production_line,
+            part_number=row.part_number,
+            material_code=row.material_code,
+            material_desc=row.material_desc,
+            uom=row.uom,
+            qty_requested=float(row.qty_requested),
+            qty_fed=float(row.qty_fed),
+            requested_by_name=row.requested_by_name,
+            requested_by_personnel_id=row.requested_by_personnel_id,
+            requested_at=row.requested_at,
+            no_stock_reason=row.no_stock_reason or "No stock",
+            no_stock_by_name=row.no_stock_by_name,
+            no_stock_at=row.no_stock_at,
+        )
+        for row in rows
+        if row.no_stock_at is not None
+    ]
 
 
 def list_pending_unplanned_requests(db: Session) -> list[UnplannedApprovalItem]:

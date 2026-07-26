@@ -64,6 +64,211 @@ def _frozen_materials(
     )
 
 
+def _frozen_material_comments(
+    db: Session, part_number_id: int, codes: set[str]
+) -> dict[str, str | None]:
+    """Frozen materials for a PN by latest state, with optional procurement/admin note.
+
+    Freeze is persistent until explicitly removed, so the latest row (any week)
+    decides whether a PN+material is blocked.
+    """
+    if not codes:
+        return {}
+    out: dict[str, str | None] = {}
+    for code in codes:
+        latest = db.execute(
+            select(WeeklyAdjustment.frozen, WeeklyAdjustment.comment)
+            .where(
+                WeeklyAdjustment.part_number_id == part_number_id,
+                WeeklyAdjustment.material_code == code,
+            )
+            .order_by(WeeklyAdjustment.updated_at.desc(), WeeklyAdjustment.id.desc())
+            .limit(1)
+        ).first()
+        if latest is None:
+            continue
+        frozen, comment = latest
+        if bool(frozen):
+            out[code] = comment
+    return out
+
+
+def _persistent_frozen_comments_for_material(
+    db: Session, material_code: str
+) -> tuple[bool, list[str]]:
+    """(is_frozen, latest comments) across all PNs using one material.
+
+    Used by preparation-demand flow that does not include part_number_id.
+    ``is_frozen`` is true as soon as ANY PN using this material is frozen —
+    independent of whether a comment was recorded (a freeze with no comment
+    must still block, so "frozen" and "has a comment" are tracked separately).
+    """
+    pn_ids = list(
+        db.scalars(
+            select(Bom.part_number_id).where(Bom.material_code == material_code).distinct()
+        ).all()
+    )
+    frozen_any = False
+    comments: list[str] = []
+    for pn_id in pn_ids:
+        latest = db.execute(
+            select(WeeklyAdjustment.frozen, WeeklyAdjustment.comment)
+            .where(
+                WeeklyAdjustment.part_number_id == pn_id,
+                WeeklyAdjustment.material_code == material_code,
+            )
+            .order_by(WeeklyAdjustment.updated_at.desc(), WeeklyAdjustment.id.desc())
+            .limit(1)
+        ).first()
+        if latest is None:
+            continue
+        frozen, comment = latest
+        if not bool(frozen):
+            continue
+        frozen_any = True
+        if comment and comment.strip():
+            comments.append(comment.strip())
+    return frozen_any, sorted(set(comments))
+
+
+def _requested_by_material(lines: list[RequestLineCreate]) -> dict[str, float]:
+    requested: dict[str, float] = defaultdict(float)
+    for ln in lines:
+        requested[ln.material_code] += float(ln.quantity)
+    return dict(requested)
+
+
+def _weekly_fed_by_material(
+    db: Session, material_codes: set[str], today: date
+) -> dict[str, float]:
+    if not material_codes:
+        return {}
+    req_start, req_end = request_week_range(today)
+    return {
+        code: float(total or 0)
+        for code, total in db.execute(
+            select(RequestLine.material_code, func.sum(RequestLine.qty_fed))
+            .join(Request, Request.id == RequestLine.request_id)
+            .where(
+                Request.is_return.is_(False),
+                Request.created_at >= req_start,
+                Request.created_at < req_end,
+                RequestLine.status != RequestLineStatus.CANCELLED,
+                RequestLine.material_code.in_(material_codes),
+            )
+            .group_by(RequestLine.material_code)
+        ).all()
+    }
+
+
+def _global_cap_by_material(
+    db: Session, material_code: str, today: date
+) -> float | None:
+    """Material-wide weekly cap when the same CAP is applied to every PN using it.
+
+    Returns None when there is no uniform all-PN cap for this material.
+    """
+    pn_ids = set(
+        db.scalars(
+            select(Bom.part_number_id)
+            .where(Bom.material_code == material_code)
+            .distinct()
+        ).all()
+    )
+    if not pn_ids:
+        return None
+
+    wk = week_start(today)
+    plan_start, plan_end = plan_week_range(today)
+    rows = db.execute(
+        select(
+            WeeklyAdjustment.part_number_id,
+            WeeklyAdjustment.manual_adjustment,
+            WeeklyAdjustment.frozen,
+        ).where(
+            WeeklyAdjustment.week_start == wk,
+            WeeklyAdjustment.material_code == material_code,
+            WeeklyAdjustment.part_number_id.in_(pn_ids),
+        )
+    ).all()
+    by_pn = {int(pid): (float(adj or 0), bool(frozen)) for pid, adj, frozen in rows}
+    if set(by_pn.keys()) != pn_ids:
+        return None
+
+    totals = {
+        int(pid): float(total or 0)
+        for pid, total in db.execute(
+            select(DailyPlan.part_number_id, func.sum(DailyPlan.qty_needed_today))
+            .where(
+                DailyPlan.material_code == material_code,
+                DailyPlan.plan_date >= plan_start,
+                DailyPlan.plan_date < plan_end,
+                DailyPlan.part_number_id.in_(pn_ids),
+            )
+            .group_by(DailyPlan.part_number_id)
+        ).all()
+    }
+
+    cap_values: list[float] = []
+    has_cap_signal = False
+    for pid in pn_ids:
+        adj, frozen = by_pn[pid]
+        if frozen:
+            return None
+        if abs(adj) > _QTY_EPSILON:
+            has_cap_signal = True
+        cap_values.append(max(totals.get(pid, 0.0) + adj, 0.0))
+
+    if not has_cap_signal:
+        return None
+    if max(cap_values) - min(cap_values) > _QTY_EPSILON:
+        return None
+    return cap_values[0]
+
+
+def _enforce_global_caps_by_fed(
+    db: Session, requested: dict[str, float], today: date
+) -> None:
+    """Block requests exceeding a material-wide all-PN cap, consumed by fed qty."""
+    if not requested:
+        return
+
+    caps = {
+        code: _global_cap_by_material(db, code, today)
+        for code in requested
+    }
+    caps = {code: cap for code, cap in caps.items() if cap is not None}
+    if not caps:
+        return
+
+    fed = _weekly_fed_by_material(db, set(caps.keys()), today)
+    exceeded: list[str] = []
+    reached: list[str] = []
+    for code, req_qty in requested.items():
+        cap = caps.get(code)
+        if cap is None:
+            continue
+        used_fed = fed.get(code, 0.0)
+        remaining = max(cap - used_fed, 0.0)
+        if remaining <= _QTY_EPSILON:
+            reached.append(f"{code} (cap {cap:g}, fed {used_fed:g})")
+            continue
+        if req_qty > remaining + _QTY_EPSILON:
+            exceeded.append(f"{code} (remaining {remaining:g} of cap {cap:g}, fed {used_fed:g})")
+
+    if reached:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "Weekly cap reached (fed-based): " + ", ".join(sorted(reached)),
+        )
+    if exceeded:
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            "This quantity exceeds fed-based weekly cap availability for: "
+            + ", ".join(sorted(exceeded)),
+        )
+
+
 def _pn_planned_today(db: Session, line_id: int, part_number_id: int) -> bool:
     """True if this part number has a daily-plan entry for the active week on this line.
 
@@ -128,10 +333,11 @@ def _weekly_remaining_by_material(
 ) -> dict[str, float]:
     """Per-material quantity still available this week for one PN on one line.
 
-    Scope is (line_id + part_number_id + material_code):
-      weekly_remaining = 0 if frozen
-                         else max(weekly_planned + manual_adjustment - weekly_used, 0)
-    where weekly_used excludes cancelled and return requests.
+        Scope is (line_id + part_number_id + material_code):
+            * frozen => remaining = 0
+            * capped (manual_adjustment != 0) => remaining = max(cap - weekly_fed, 0)
+            * default => remaining = max(weekly_planned + adjustment - weekly_requested, 0)
+        where requested/fed exclude cancelled and return requests.
     """
     plan_start, plan_end = plan_week_range(today)
     req_start, req_end = request_week_range(today)
@@ -161,6 +367,21 @@ def _weekly_remaining_by_material(
         used_stmt = used_stmt.where(Request.part_number_id == part_number_id)
     used = dict(db.execute(used_stmt.group_by(RequestLine.material_code)).all())
 
+    fed_stmt = (
+        select(RequestLine.material_code, func.sum(RequestLine.qty_fed))
+        .join(Request, Request.id == RequestLine.request_id)
+        .where(
+            Request.production_line_id == line_id,
+            Request.is_return.is_(False),
+            Request.created_at >= req_start,
+            Request.created_at < req_end,
+            RequestLine.status != RequestLineStatus.CANCELLED,
+        )
+    )
+    if part_number_id is not None:
+        fed_stmt = fed_stmt.where(Request.part_number_id == part_number_id)
+    fed = dict(db.execute(fed_stmt.group_by(RequestLine.material_code)).all())
+
     adjustments: dict[str, tuple[float, bool]] = {}
     if part_number_id is not None:
         adjustments = {
@@ -182,11 +403,19 @@ def _weekly_remaining_by_material(
         code: (
             0.0
             if adjustments.get(code, (0.0, False))[1]
-            else max(
-                float(totals.get(code, 0))
-                + adjustments.get(code, (0.0, False))[0]
-                - float(used.get(code, 0)),
-                0.0,
+            else (
+                max(
+                    max(float(totals.get(code, 0)) + adjustments.get(code, (0.0, False))[0], 0.0)
+                    - float(fed.get(code, 0)),
+                    0.0,
+                )
+                if abs(adjustments.get(code, (0.0, False))[0]) > _QTY_EPSILON
+                else max(
+                    float(totals.get(code, 0))
+                    + adjustments.get(code, (0.0, False))[0]
+                    - float(used.get(code, 0)),
+                    0.0,
+                )
             )
         )
         for code in codes
@@ -242,6 +471,9 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
     if line is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Production line not found")
 
+    today = datetime.now(UTC).date()
+    requested_totals = _requested_by_material(payload.lines)
+
     is_planned = True
     if payload.part_number_id is not None:
         # Stage A path: line -> part number -> materials, gated per (PN, material).
@@ -276,13 +508,24 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         # Freeze is absolute — a frozen (PN, material) is blocked for EVERY request,
         # planned or unplanned. Checked before the (planned-only) weekly gate so the
         # message is the same regardless of how the PN was reached.
-        frozen = _frozen_materials(
+        frozen_with_comment = _frozen_material_comments(
             db, part.id, {ln.material_code for ln in payload.lines}
         )
-        if frozen:
+        if frozen_with_comment:
+            frozen = sorted(frozen_with_comment.keys())
+            noted = [
+                f"{code}: {comment.strip()}"
+                for code, comment in frozen_with_comment.items()
+                if comment and comment.strip()
+            ]
+            notes_suffix = (
+                f" Procurement note: {noted[0]}" if len(noted) == 1 else (
+                    f" Procurement notes: {'; '.join(sorted(noted))}" if noted else ""
+                )
+            )
             raise HTTPException(
                 status.HTTP_400_BAD_REQUEST,
-                f"This material is frozen and can't be requested: {', '.join(sorted(frozen))}",
+                f"This material is frozen and can't be requested: {', '.join(frozen)}.{notes_suffix}",
             )
 
         # Unplanned PN = no daily_plan entry for today on this line. Such requests
@@ -295,7 +538,6 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
             # today's plan as long as the week still has quantity; blocked once its
             # weekly remaining hits 0 (frozen / not-planned-this-week) OR the
             # requested quantity would exceed what the week still allows.
-            today = datetime.now(UTC).date()
             remaining = _weekly_remaining_by_material(
                 db,
                 payload.production_line_id,
@@ -310,11 +552,14 @@ def create_request(db: Session, user: User, payload: RequestCreate) -> Request:
         # week is fully used (remaining = 0), or the requested quantity exceeds
         # what the week still allows. Materials not planned this week have no
         # remaining quantity and are rejected the same way.
-        today = datetime.now(UTC).date()
         remaining = _weekly_remaining_by_material(
             db, payload.production_line_id, None, today
         )
         _enforce_weekly_limits(remaining, payload.lines)
+
+    # When a CAP is applied to all PNs that use a material, enforce one global,
+    # fed-based pool across team-leader + preparer flows.
+    _enforce_global_caps_by_fed(db, requested_totals, today)
 
     request = Request(
         production_line_id=payload.production_line_id,
@@ -424,6 +669,20 @@ def search_material_references(
             )
         ).all()
     }
+    # Materials classified request_scope='TL' are team-leader-only (ready to feed
+    # straight to assembly, no prep step needed); the preparation picker excludes
+    # them. Unclassified materials stay visible here (fail open).
+    tl_only = {
+        code
+        for code, in db.execute(
+            select(Material.material_code).where(
+                Material.material_code.in_(codes), Material.request_scope == "TL"
+            )
+        ).all()
+    }
+    codes = codes - tl_only
+    if not codes:
+        return []
 
     history_fallback: dict[str, tuple[str | None, str | None]] = {}
     for row in db.execute(
@@ -511,6 +770,28 @@ def create_preparation_request(
             "Material reference not found. Add it through LT10 import, then retry.",
         )
 
+    # Preparation requests are blocked when the latest material state is frozen on
+    # any PN that uses this material (persistent until explicitly unblocked).
+    is_frozen, notes = _persistent_frozen_comments_for_material(db, payload.material_code)
+    if is_frozen:
+        notes_suffix = (
+            f" Procurement note: {notes[0]}" if len(notes) == 1 else (
+                f" Procurement notes: {'; '.join(notes)}" if notes else ""
+            )
+        )
+        raise HTTPException(
+            status.HTTP_400_BAD_REQUEST,
+            f"This material is frozen and can't be requested: {payload.material_code}.{notes_suffix}",
+        )
+
+    # Preparation demand joins the same global material cap pool (when all-PN CAP exists).
+    today = datetime.now(UTC).date()
+    _enforce_global_caps_by_fed(
+        db,
+        {payload.material_code: float(payload.quantity)},
+        today,
+    )
+
     request = Request(
         production_line_id=chosen_line_id,
         part_number_id=None,
@@ -537,6 +818,7 @@ def create_return_request(
     request_line_id: int,
     qty_to_return: float,
     cause: str,
+    vda_hu_object: str,
     note: str | None,
     user_id: int,
 ) -> Request:
@@ -558,7 +840,14 @@ def create_return_request(
         )
 
     source_request = source_line.request
-    return_note = f"Return: {cause}"
+    vda_hu = vda_hu_object.strip()
+    if not vda_hu:
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            "VDA HU object is required",
+        )
+
+    return_note = f"Return: {cause} - VDA HU: {vda_hu}"
     if note and note.strip():
         return_note = f"{return_note} - {note.strip()}"
 
@@ -600,6 +889,7 @@ def get_user_requests(
     requests = list(db.scalars(stmt).all())
     if not requests:
         return requests
+    _attach_requester_identity(db, requests)
     material_codes = {
         line.material_code
         for request in requests
@@ -610,6 +900,60 @@ def get_user_requests(
         for line in request.lines:
             setattr(line, "uom", uom_map.get(line.material_code))
     return requests
+
+
+def get_preparation_shared_requests(
+    db: Session, user: User, status_filter: RequestLineStatus | None = None
+) -> list[Request]:
+    """Requests/returns visible to preparers sharing the same assigned lines."""
+    visible_line_ids = assigned_line_ids(db, user.id)
+
+    stmt = select(Request).options(selectinload(Request.lines)).order_by(
+        Request.created_at.desc(), Request.id.desc()
+    )
+    if visible_line_ids:
+        stmt = stmt.where(Request.production_line_id.in_(visible_line_ids))
+    else:
+        # Safety fallback: without explicit line assignment, expose only own history.
+        stmt = stmt.where(Request.requested_by == user.id)
+
+    if status_filter is not None:
+        stmt = stmt.where(Request.lines.any(RequestLine.status == status_filter))
+
+    requests = list(db.scalars(stmt).all())
+    if not requests:
+        return requests
+
+    _attach_requester_identity(db, requests)
+    material_codes = {
+        line.material_code
+        for request in requests
+        for line in request.lines
+    }
+    uom_map = _uom_by_material_code(db, material_codes)
+    for request in requests:
+        for line in request.lines:
+            setattr(line, "uom", uom_map.get(line.material_code))
+    return requests
+
+
+def _attach_requester_identity(db: Session, requests: list[Request]) -> None:
+    requester_ids = {request.requested_by for request in requests}
+    people = {
+        user_id: (full_name, personnel_id)
+        for user_id, full_name, personnel_id in db.execute(
+            select(User.id, User.full_name, User.personnel_id).where(
+                User.id.in_(requester_ids)
+            )
+        ).all()
+    }
+
+    for request in requests:
+        full_name, personnel_id = people.get(
+            request.requested_by, (None, None)
+        )
+        setattr(request, "requested_by_name", full_name)
+        setattr(request, "requested_by_personnel_id", personnel_id)
 
 
 def _get_owned_line(db: Session, user: User, line_id: int) -> RequestLine:

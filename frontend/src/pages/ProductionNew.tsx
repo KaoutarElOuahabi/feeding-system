@@ -108,6 +108,14 @@ interface ProcurementDraft {
   comment: string;
 }
 
+interface PendingReceiptItem {
+  lineId: number;
+  materialCode: string;
+  qtyFed: number;
+  uom: string | null;
+  whDoneAt: string | null;
+}
+
 /** True if an ISO timestamp (naive UTC from the backend) falls on today. */
 function isToday(iso: string): boolean {
   const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
@@ -122,6 +130,16 @@ function isToday(iso: string): boolean {
 
 function formatQty(qty: number, uom: string | null): string {
   return `${qty} ${uom ?? 'pc'}`;
+}
+
+function formatTimestampShort(iso: string | null): string {
+  if (!iso) return '-';
+  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) return iso;
+  const datePart = date.toLocaleDateString();
+  const timePart = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return `${datePart} ${timePart}`;
 }
 
 function quantityError(value: string, maxQty: number | null, uom: string | null = null): string | null {
@@ -214,7 +232,7 @@ function AvailableMaterialCard({
         </Typography>
         {blocked && (
           <Typography variant="caption" color="error.main" display="block">
-            Not available — restricted by admin
+            Not available — frozen by procurement team
           </Typography>
         )}
         {capped && (
@@ -229,7 +247,7 @@ function AvailableMaterialCard({
         )}
       </Box>
       {blocked ? (
-        <Tooltip title="Not available — restricted by admin">
+        <Tooltip title="Not available — frozen by procurement team">
           <span>
             <IconButton size="small" disabled aria-label="restricted">
               <BlockIcon />
@@ -274,6 +292,7 @@ export function ProductionNew() {
   const [toast, setToast] = useState<{ msg: string; severity: ToastSeverity } | null>(null);
   // Soft double-send confirm: re-requesting the same PN today is allowed.
   const [confirmOpen, setConfirmOpen] = useState(false);
+  const [pendingReceiptOpen, setPendingReceiptOpen] = useState(false);
   const [procurementDraft, setProcurementDraft] = useState<ProcurementDraft | null>(null);
 
   const sensors = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 6 } }));
@@ -365,6 +384,28 @@ export function ProductionNew() {
     },
   });
 
+  const pendingReceiptItems = useMemo<PendingReceiptItem[]>(() => {
+    const out: PendingReceiptItem[] = [];
+    for (const request of myRequestsQuery.data ?? []) {
+      if (request.is_return) continue;
+      for (const line of request.lines) {
+        if (line.status !== 'DONE' || line.received_at != null) continue;
+        out.push({
+          lineId: line.id,
+          materialCode: line.material_code,
+          qtyFed: line.qty_fed,
+          uom: line.uom,
+          whDoneAt: line.prepared_at,
+        });
+      }
+    }
+    return out.sort((a, b) => {
+      const aTs = a.whDoneAt ? new Date(a.whDoneAt).getTime() : 0;
+      const bTs = b.whDoneAt ? new Date(b.whDoneAt).getTime() : 0;
+      return bTs - aTs;
+    });
+  }, [myRequestsQuery.data]);
+
   // ---- Mutation ----
   const createMutation = useMutation({
     mutationFn: async (payload: RequestCreate) => {
@@ -380,10 +421,32 @@ export function ProductionNew() {
     onError: (error) => {
       // A 409 (e.g. a state conflict) is shown as a soft warning, not a hard error.
       const isConflict = axios.isAxiosError(error) && error.response?.status === 409;
+      const msg = apiErrorMessage(error, 'Failed to send request.');
+      if (msg.toLowerCase().includes('frozen')) {
+        setToast({
+          msg,
+          severity: 'warning',
+        });
+        return;
+      }
       setToast({
-        msg: apiErrorMessage(error, 'Failed to send request.'),
+        msg,
         severity: isConflict ? 'warning' : 'error',
       });
+    },
+  });
+
+  const receiveMutation = useMutation({
+    mutationFn: async (lineId: number) => {
+      const { data } = await apiClient.patch(`/request-lines/${lineId}/receive`);
+      return data;
+    },
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['my-requests'] });
+      setToast({ msg: 'Receipt confirmed.', severity: 'success' });
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to confirm receipt.'), severity: 'error' });
     },
   });
 
@@ -408,6 +471,10 @@ export function ProductionNew() {
   });
 
   const selectedCodes = useMemo(() => new Set(selected.map((s) => s.material_code)), [selected]);
+  const frozenMaterials = useMemo(
+    () => displayMaterials.filter((m) => m.frozen === true).map((m) => m.material_code),
+    [displayMaterials],
+  );
 
   // Has this part number already been requested (non-cancelled) today?
   const alreadyRequestedToday = useMemo(() => {
@@ -448,6 +515,13 @@ export function ProductionNew() {
   }
 
   function addMaterial(material: PartMaterialPlan) {
+    if (material.frozen) {
+      setToast({
+        msg: `${material.material_code} is frozen by procurement team and cannot be requested.`,
+        severity: 'warning',
+      });
+      return;
+    }
     if (material.qty_weekly_remaining <= 0) return; // weekly limit reached
     const unlimited = material.qty_weekly_remaining >= UNPLANNED_REMAINING;
     const prefillQty = unlimited
@@ -552,7 +626,20 @@ export function ProductionNew() {
 
   function handleSend() {
     if (lineId === '' || partId === '') return;
+    if (pendingReceiptItems.length > 0) {
+      setPendingReceiptOpen(true);
+      return;
+    }
     // Re-requesting the same PN today is allowed — just confirm first.
+    if (alreadyRequestedToday) {
+      setConfirmOpen(true);
+      return;
+    }
+    doSend();
+  }
+
+  function continueSendAfterPendingCheck() {
+    setPendingReceiptOpen(false);
     if (alreadyRequestedToday) {
       setConfirmOpen(true);
       return;
@@ -762,6 +849,13 @@ export function ProductionNew() {
                 This part number isn't in this week's plan. Pick the materials you need from its
                 BOM and send — it goes first to <strong>Procurement</strong> for approval, then
                 appears in the warehouse <strong>Unplanned</strong> queue.
+              </Alert>
+            )}
+
+            {frozenMaterials.length > 0 && (
+              <Alert severity="warning" sx={{ mb: 2 }}>
+                Some materials are frozen by procurement team and cannot be requested:{' '}
+                <strong>{frozenMaterials.join(', ')}</strong>
               </Alert>
             )}
 
@@ -977,6 +1071,67 @@ export function ProductionNew() {
           <Button onClick={() => setConfirmOpen(false)}>Cancel</Button>
           <Button variant="contained" startIcon={<SendIcon />} onClick={doSend}>
             Send anyway
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog
+        open={pendingReceiptOpen}
+        onClose={() => setPendingReceiptOpen(false)}
+        fullWidth
+        fullScreen={isMobile}
+        maxWidth="md"
+      >
+        <DialogTitle>Pending receipts need attention</DialogTitle>
+        <DialogContent>
+          <DialogContentText sx={{ mb: 1.5 }}>
+            Warehouse already completed some items, but they are not received yet. Please confirm receipt
+            to keep stock and tracking accurate.
+          </DialogContentText>
+          <Paper variant="outlined" sx={{ maxHeight: 320, overflowY: 'auto' }}>
+            <Stack divider={<Divider flexItem />}>
+              {pendingReceiptItems.map((item) => (
+                <Box
+                  key={item.lineId}
+                  sx={{
+                    px: 1.5,
+                    py: 1,
+                    display: 'flex',
+                    alignItems: { xs: 'flex-start', sm: 'center' },
+                    justifyContent: 'space-between',
+                    gap: 1,
+                    flexDirection: { xs: 'column', sm: 'row' },
+                  }}
+                >
+                  <Box>
+                    <Typography variant="body2" fontWeight={600}>
+                      {item.materialCode}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      Qty fed: {formatQty(item.qtyFed, item.uom)}
+                    </Typography>
+                    <Typography variant="caption" color="text.secondary" display="block">
+                      WH done: {formatTimestampShort(item.whDoneAt)}
+                    </Typography>
+                  </Box>
+                  <Button
+                    size="small"
+                    variant="outlined"
+                    color="success"
+                    disabled={receiveMutation.isPending}
+                    onClick={() => receiveMutation.mutate(item.lineId)}
+                  >
+                    Confirm received
+                  </Button>
+                </Box>
+              ))}
+            </Stack>
+          </Paper>
+        </DialogContent>
+        <DialogActions>
+          <Button onClick={() => setPendingReceiptOpen(false)}>Cancel</Button>
+          <Button variant="contained" onClick={continueSendAfterPendingCheck}>
+            Ignore and send
           </Button>
         </DialogActions>
       </Dialog>

@@ -320,6 +320,66 @@ def test_list_mine_status_filter(client, seed_users, catalog):
     assert done == []
 
 
+def test_preparation_shared_requires_preparer_role(client, seed_users):
+    assert client.get("/requests/preparation-shared").status_code == 401
+    r = client.get("/requests/preparation-shared", headers=_auth(client, "5260"))
+    assert r.status_code == 403
+
+
+def test_preparation_shared_lists_same_area_history(client, seed_users, catalog, make_user):
+    p1 = make_user("7001", "preparer")
+    p2 = make_user("7002", "preparer")
+    p3 = make_user("7003", "preparer")
+
+    db = _TestingSession()
+    try:
+        u1 = db.scalar(select(User).where(User.personnel_id == p1))
+        u2 = db.scalar(select(User).where(User.personnel_id == p2))
+        u3 = db.scalar(select(User).where(User.personnel_id == p3))
+        assert u1 is not None and u2 is not None and u3 is not None
+
+        db.add_all(
+            [
+                UserLine(user_id=u1.id, line_id=catalog["line_active_id"]),
+                UserLine(user_id=u2.id, line_id=catalog["line_active_id"]),
+                UserLine(user_id=u3.id, line_id=catalog["line_inactive_id"]),
+            ]
+        )
+        db.commit()
+    finally:
+        db.close()
+
+    r1 = client.post(
+        "/requests/preparation",
+        json={"production_line_id": catalog["line_active_id"], "material_code": "M1", "quantity": 3},
+        headers=_auth(client, p1),
+    )
+    assert r1.status_code == 201, r1.text
+
+    r2 = client.post(
+        "/requests/preparation",
+        json={"production_line_id": catalog["line_active_id"], "material_code": "M2", "quantity": 2},
+        headers=_auth(client, p2),
+    )
+    assert r2.status_code == 201, r2.text
+
+    r3 = client.post(
+        "/requests/preparation",
+        json={"production_line_id": catalog["line_inactive_id"], "material_code": "M1", "quantity": 1},
+        headers=_auth(client, p3),
+    )
+    assert r3.status_code == 201, r3.text
+
+    shared = client.get("/requests/preparation-shared", headers=_auth(client, p1))
+    assert shared.status_code == 200, shared.text
+    data = shared.json()
+    assert len(data) == 2
+
+    by_pid = {item["requested_by_personnel_id"] for item in data}
+    assert by_pid == {"7001", "7002"}
+    assert all(item["production_line_id"] == catalog["line_active_id"] for item in data)
+
+
 # --- PATCH cancel -----------------------------------------------------------
 def test_cancel_sets_cancelled_when_sent(client, seed_users, catalog):
     line_id = _first_line_id(client, catalog)
@@ -363,6 +423,39 @@ def test_receive_rejected_when_cancelled(client, seed_users, catalog):
     client.patch(f"/request-lines/{line_id}/cancel", headers=_auth(client))  # -> CANCELLED
     r = client.patch(f"/request-lines/{line_id}/receive", headers=_auth(client))
     assert r.status_code == 409
+
+
+# --- POST return -----------------------------------------------------------
+def test_create_return_requires_vda_hu_object(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=_auth(client, "9001"))
+    assert scan.status_code == 200, scan.text
+
+    r = client.post(
+        f"/requests/{line_id}/return",
+        json={"qty_to_return": 1, "cause": "Machine downtime"},
+        headers=_auth(client),
+    )
+    assert r.status_code == 422
+
+
+def test_create_return_accepts_vda_hu_object(client, seed_users, catalog):
+    line_id = _first_line_id(client, catalog)
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=_auth(client, "9001"))
+    assert scan.status_code == 200, scan.text
+
+    r = client.post(
+        f"/requests/{line_id}/return",
+        json={
+            "qty_to_return": 1,
+            "cause": "Machine downtime",
+            "vda_hu_object": "VDA-HU-001",
+        },
+        headers=_auth(client),
+    )
+    assert r.status_code == 201, r.text
+    assert r.json()["is_return"] is True
+    assert "VDA HU: VDA-HU-001" in (r.json()["note"] or "")
 
 
 # --- auth / role / ownership on PATCH ---------------------------------------

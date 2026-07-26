@@ -50,6 +50,32 @@ class WarehouseQueueItem(BaseModel):
     note: str | None = None
     actioned_by_name: str | None = None
     actioned_at: datetime | None = None
+    no_stock_reason: str | None = None
+    no_stock_by_name: str | None = None
+    no_stock_at: datetime | None = None
+
+
+class NoStockMarkRequest(BaseModel):
+    reason: str = Field(..., min_length=1, max_length=200)
+
+
+class NoStockHistoryItem(BaseModel):
+    request_line_id: int
+    request_id: int
+    production_line_id: int
+    production_line: str
+    part_number: str | None
+    material_code: str
+    material_desc: str | None
+    uom: str | None = None
+    qty_requested: float
+    qty_fed: float
+    requested_by_name: str
+    requested_by_personnel_id: str
+    requested_at: datetime
+    no_stock_reason: str
+    no_stock_by_name: str | None
+    no_stock_at: datetime
 
 
 class ReturnRejectRequest(BaseModel):
@@ -103,6 +129,10 @@ class ScanRequest(BaseModel):
     # Optional part-number filter when the same material is open on one line for
     # several PNs.
     part_number_id: int | None = None
+    # MOQ override: when true, skip the over-feed guard and feed the full amount
+    # even if it exceeds what the line still needs (e.g. the box/pack size is
+    # bigger than the requested quantity and cannot be split).
+    allow_over_feed: bool = False
 
 
 class ManualBoxRequest(BaseModel):
@@ -113,6 +143,7 @@ class ManualBoxRequest(BaseModel):
     """
 
     hu: str = Field(..., min_length=1, max_length=40)
+    batch: str = Field(..., min_length=1, max_length=40)
     qty: float = Field(..., gt=0)
 
 
@@ -203,6 +234,7 @@ class HistoryItem(BaseModel):
     requested_by_name: str
     requested_by_personnel_id: str
     fed_by: list[str]  # distinct scanner names (who physically fed it)
+    hus: list[str]  # distinct HUs scanned/fed for this line
     batches: list[str]  # distinct batch numbers fed, for traceability
     requested_at: datetime
     fed_at: datetime | None  # time of the last scan (~ when feeding finished)

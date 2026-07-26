@@ -3,7 +3,7 @@
 from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
@@ -79,7 +79,9 @@ def list_part_number_bom_materials(
     """The PN's full BOM materials, for building an UNPLANNED request.
 
     No plan/stock figures — used when the chosen PN isn't planned this week, so the
-    team leader picks straight from the BOM.
+    team leader picks straight from the BOM. Excludes materials classified
+    ``request_scope='PREP'`` (preparation-only); unclassified materials stay
+    visible (fail open).
     """
     part = db.get(PartNumber, part_number_id)
     if part is None:
@@ -93,7 +95,10 @@ def list_part_number_bom_materials(
     rows = db.execute(
         select(Bom.material_code, Material.description, Material.uom)
         .outerjoin(Material, Material.material_code == Bom.material_code)
-        .where(Bom.part_number_id == part_number_id)
+        .where(
+            Bom.part_number_id == part_number_id,
+            or_(Material.request_scope.is_(None), Material.request_scope != "PREP"),
+        )
         .order_by(Bom.material_code)
     ).all()
     # Freeze is absolute (blocks unplanned requests too); surface it so the BOM list

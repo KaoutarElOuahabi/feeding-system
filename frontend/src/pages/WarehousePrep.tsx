@@ -24,15 +24,12 @@ import {
   TableContainer,
   TableHead,
   TableRow,
-  Tabs,
-  Tab,
   TextField,
   Tooltip,
   Typography,
 } from '@mui/material';
 import type { ChipProps, SelectChangeEvent } from '@mui/material';
 import QrCodeScannerIcon from '@mui/icons-material/QrCodeScanner';
-import AddBoxIcon from '@mui/icons-material/AddBox';
 import SearchIcon from '@mui/icons-material/Search';
 import CheckCircleIcon from '@mui/icons-material/CheckCircle';
 import KeyboardArrowDownIcon from '@mui/icons-material/KeyboardArrowDown';
@@ -41,13 +38,11 @@ import EditIcon from '@mui/icons-material/Edit';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
-import UndoIcon from '@mui/icons-material/Undo';
-import CancelIcon from '@mui/icons-material/Cancel';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
 import type {
-  ManualBoxRequest,
+  NoStockMarkRequest,
   ProductionLine,
   RequestLineStatus,
   ScanEditRequest,
@@ -70,6 +65,7 @@ const STATUS_FILTERS: { value: StatusFilter; label: string }[] = [
   { value: 'SENT', label: 'Sent' },
   { value: 'IN_PROGRESS', label: 'In Progress' },
   { value: 'DONE', label: 'Done' },
+  { value: 'NO_STOCK', label: 'No Stock' },
   { value: 'CANCELLED', label: 'Cancelled' },
 ];
 
@@ -77,6 +73,7 @@ const STATUS_CHIP: Record<RequestLineStatus, { label: string; color: ChipProps['
   SENT: { label: 'Sent', color: 'info' },
   IN_PROGRESS: { label: 'In Progress', color: 'warning' },
   DONE: { label: 'Done', color: 'success' },
+  NO_STOCK: { label: 'No Stock', color: 'error' },
   CANCELLED: { label: 'Cancelled', color: 'default' },
 };
 
@@ -101,29 +98,6 @@ function formatTimestamp(iso: string): string {
   const date = new Date(normalized);
   if (Number.isNaN(date.getTime())) return iso;
   return date.toLocaleString();
-}
-
-function extractReturnCause(note: string | null): string {
-  if (!note) return 'Return';
-  if (note.startsWith('Return: ')) {
-    const withoutPrefix = note.slice('Return: '.length);
-    const sepIndex = withoutPrefix.indexOf(' - ');
-    return sepIndex >= 0 ? withoutPrefix.slice(0, sepIndex) : withoutPrefix;
-  }
-  return note;
-}
-
-function formatElapsed(iso: string): string {
-  const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
-  const start = new Date(normalized);
-  if (Number.isNaN(start.getTime())) return '—';
-  const deltaMs = Date.now() - start.getTime();
-  if (deltaMs < 0) return '0m';
-  const mins = Math.floor(deltaMs / 60000);
-  if (mins < 60) return `${mins}m`;
-  const hours = Math.floor(mins / 60);
-  const remMins = mins % 60;
-  return `${hours}h ${remMins}m`;
 }
 
 function formatQty(qty: number, uom: string | null): string {
@@ -151,11 +125,8 @@ export function WarehousePrep() {
   const [toast, setToast] = useState<{
     msg: string;
     severity: 'success' | 'error' | 'warning';
+    action?: { label: string; onClick: () => void };
   } | null>(null);
-  const [activeTab, setActiveTab] = useState<'queue' | 'returns'>('queue');
-  const [returnsTab, setReturnsTab] = useState<'pending' | 'history'>('pending');
-  const [rejectingId, setRejectingId] = useState<number | null>(null);
-  const [rejectReason, setRejectReason] = useState('');
 
   // Deep link from the Coming Requests board: ?line_id=&status=&focus= pre-loads
   // the queue on that line and expands the clicked request line, ready to scan.
@@ -208,28 +179,6 @@ export function WarehousePrep() {
   // The backend already filters by the committed status; show what it returns.
   const rows = queueQuery.data ?? [];
 
-  const returnsQuery = useQuery({
-    queryKey: ['warehouse-returns', 'pending'],
-    refetchInterval: REFRESH_INTERVAL_MS,
-    queryFn: async () => {
-      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/returns', {
-        params: { status: 'PENDING' },
-      });
-      return data;
-    },
-  });
-
-  const returnsHistoryQuery = useQuery({
-    queryKey: ['warehouse-returns', 'history'],
-    refetchInterval: REFRESH_INTERVAL_MS,
-    queryFn: async () => {
-      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/returns', {
-        params: { status: 'HISTORY' },
-      });
-      return data;
-    },
-  });
-
   function refreshQueue() {
     queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
     queryClient.invalidateQueries({ queryKey: ['line-scans'] });
@@ -237,7 +186,9 @@ export function WarehousePrep() {
   }
 
   // Shared toast for any feed outcome (scan or manual box). The over-feed guard
-  // caps the fed qty to what the line still needed; surface that as a warning.
+  // caps the fed qty to what the line still needed; surface that as a warning,
+  // with a one-click way to feed the leftover anyway (MOQ: box/pack too big to
+  // split, and the requester didn't know the supplier's minimum order quantity).
   function showScanOutcome(result: ScanResult) {
     if (result.capped) {
       setToast({
@@ -245,6 +196,24 @@ export function WarehousePrep() {
           result.cap_message ??
           `Only ${result.qty_scanned} more needed — fed ${result.qty_scanned}, ${result.qty_left_in_box} remains in the box. (${result.qty_fed} of ${result.qty_requested})`,
         severity: 'warning',
+        action:
+          result.qty_left_in_box > 0
+            ? {
+                label: 'Feed rest (MOQ)',
+                onClick: () => {
+                  const focusedRow = rows.find(
+                    (row) => row.request_line_id === result.request_line_id,
+                  );
+                  scanMutation.mutate({
+                    hu: result.hu,
+                    qty: result.qty_left_in_box,
+                    line_id: committedLineId === '' ? undefined : committedLineId,
+                    part_number_id: focusedRow?.part_number_id ?? undefined,
+                    allow_over_feed: true,
+                  });
+                },
+              }
+            : undefined,
       });
     } else {
       setToast({
@@ -263,6 +232,14 @@ export function WarehousePrep() {
       showScanOutcome(result);
       resetScanFields();
       refreshQueue();
+      // Keep the fed line's scan list open so repeated scans (e.g. many HU boxes
+      // for the same PN) build up a visible, live list until "Mark done".
+      setExpanded((prev) => {
+        if (prev.has(result.request_line_id)) return prev;
+        const next = new Set(prev);
+        next.add(result.request_line_id);
+        return next;
+      });
     },
     onError: (error) => {
       setToast({ msg: apiErrorMessage(error, 'Scan failed.'), severity: 'error' });
@@ -283,6 +260,24 @@ export function WarehousePrep() {
     },
     onError: (error) => {
       setToast({ msg: apiErrorMessage(error, 'Failed to mark done.'), severity: 'error' });
+    },
+  });
+
+  const markNoStockMutation = useMutation({
+    mutationFn: async ({ requestLineId, reason }: { requestLineId: number; reason: string }) => {
+      const payload: NoStockMarkRequest = { reason };
+      const { data } = await apiClient.patch(
+        `/warehouse/request-lines/${requestLineId}/no-stock`,
+        payload,
+      );
+      return data;
+    },
+    onSuccess: () => {
+      setToast({ msg: 'Marked as no stock and moved to history.', severity: 'warning' });
+      refreshQueue();
+    },
+    onError: (error) => {
+      setToast({ msg: apiErrorMessage(error, 'Failed to mark no stock.'), severity: 'error' });
     },
   });
 
@@ -318,39 +313,6 @@ export function WarehousePrep() {
     },
     onError: (error) => {
       setToast({ msg: apiErrorMessage(error, 'Failed to edit scan.'), severity: 'error' });
-    },
-  });
-
-  const confirmReturnMutation = useMutation({
-    mutationFn: async (requestLineId: number) => {
-      const { data } = await apiClient.post(`/warehouse/return-lines/${requestLineId}/confirm`);
-      return data;
-    },
-    onSuccess: () => {
-      setToast({ msg: 'Return confirmed and stock restored.', severity: 'success' });
-      refreshQueue();
-      queryClient.invalidateQueries({ queryKey: ['warehouse-returns'] });
-    },
-    onError: (error) => {
-      setToast({ msg: apiErrorMessage(error, 'Failed to confirm return.'), severity: 'error' });
-    },
-  });
-
-  const rejectReturnMutation = useMutation({
-    mutationFn: async ({ requestLineId, reason }: { requestLineId: number; reason: string }) => {
-      const { data } = await apiClient.post(`/warehouse/return-lines/${requestLineId}/reject`, {
-        reason,
-      });
-      return data;
-    },
-    onSuccess: () => {
-      setToast({ msg: 'Return rejected. Stock unchanged.', severity: 'success' });
-      setRejectingId(null);
-      setRejectReason('');
-      queryClient.invalidateQueries({ queryKey: ['warehouse-returns'] });
-    },
-    onError: (error) => {
-      setToast({ msg: apiErrorMessage(error, 'Failed to reject return.'), severity: 'error' });
     },
   });
 
@@ -415,6 +377,18 @@ export function WarehousePrep() {
     });
   }
 
+  function handleMarkNoStock(requestLineId: number) {
+    if (markNoStockMutation.isPending) return;
+    const reason = window.prompt('Reason for no stock (required):');
+    if (reason === null) return;
+    const trimmed = reason.trim();
+    if (trimmed === '') {
+      setToast({ msg: 'No-stock reason is required.', severity: 'warning' });
+      return;
+    }
+    markNoStockMutation.mutate({ requestLineId, reason: trimmed });
+  }
+
   return (
     <Stack spacing={3}>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2 }}>
@@ -423,20 +397,11 @@ export function WarehousePrep() {
             Scan To Feed
           </Typography>
           <Typography variant="body2">
-            Logistics view · {new Date().toLocaleDateString()} · Scan boxes and action returns
+            Logistics view · {new Date().toLocaleDateString()} · Scan boxes and feed requests
           </Typography>
         </Box>
       </Box>
 
-      <Paper sx={{ px: 2, pt: 1 }}>
-        <Tabs value={activeTab} onChange={(_, v) => setActiveTab(v)}>
-          <Tab value="queue" label="Queue" />
-          <Tab value="returns" label="Returns" />
-        </Tabs>
-      </Paper>
-
-      {activeTab === 'queue' && (
-        <>
 
       {/* Filter row */}
       <Paper sx={{ p: 3 }}>
@@ -723,19 +688,35 @@ export function WarehousePrep() {
                         <TableCell>{formatTimestamp(item.requested_at)}</TableCell>
                         <TableCell align="right">
                           {canEdit && (
-                            <Button
-                              size="small"
-                              color="success"
-                              variant="contained"
-                              startIcon={<CheckCircleIcon />}
-                              disabled={
-                                markDoneMutation.isPending &&
-                                markDoneMutation.variables === item.request_line_id
-                              }
-                              onClick={() => markDoneMutation.mutate(item.request_line_id)}
-                            >
-                              Mark done
-                            </Button>
+                            <Stack direction="row" spacing={1} justifyContent="flex-end">
+                              <Button
+                                size="small"
+                                color="warning"
+                                variant="outlined"
+                                disabled={
+                                  (markNoStockMutation.isPending &&
+                                    markNoStockMutation.variables?.requestLineId === item.request_line_id) ||
+                                  (markDoneMutation.isPending &&
+                                    markDoneMutation.variables === item.request_line_id)
+                                }
+                                onClick={() => handleMarkNoStock(item.request_line_id)}
+                              >
+                                No stock
+                              </Button>
+                              <Button
+                                size="small"
+                                color="success"
+                                variant="contained"
+                                startIcon={<CheckCircleIcon />}
+                                disabled={
+                                  markDoneMutation.isPending &&
+                                  markDoneMutation.variables === item.request_line_id
+                                }
+                                onClick={() => markDoneMutation.mutate(item.request_line_id)}
+                              >
+                                Mark done
+                              </Button>
+                            </Stack>
                           )}
                         </TableCell>
                       </TableRow>
@@ -790,217 +771,45 @@ export function WarehousePrep() {
           </TableContainer>
         )}
       </Paper>
-        </>
-      )}
-
-      {activeTab === 'returns' && (
-        <>
-          <Paper sx={{ px: 2, pt: 1 }}>
-            <Tabs value={returnsTab} onChange={(_, v) => setReturnsTab(v)}>
-              <Tab value="pending" label="Pending returns" />
-              <Tab value="history" label="Return history" />
-            </Tabs>
-          </Paper>
-
-          {(returnsQuery.isError || returnsHistoryQuery.isError) && (
-            <Alert severity="error">
-              {apiErrorMessage(returnsQuery.error ?? returnsHistoryQuery.error, 'Failed to load return lines.')}
-            </Alert>
-          )}
-
-          {returnsTab === 'pending' && (
-            <Paper>
-              {returnsQuery.isLoading ? (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
-                  <CircularProgress />
-                </Box>
-              ) : (returnsQuery.data ?? []).length === 0 ? (
-                <Box sx={{ py: 6, textAlign: 'center' }}>
-                  <Typography color="text.secondary">No pending return lines.</Typography>
-                </Box>
-              ) : (
-                <TableContainer sx={STICKY_TABLE_CONTAINER_SX}>
-                  <Table stickyHeader>
-                    <TableHead>
-                      <TableRow sx={{ bgcolor: '#CFD8DC' }}>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Line</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Qty to return</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Cause</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Requested by</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Time waiting</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Actions</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {(returnsQuery.data ?? []).map((item) => (
-                        <TableRow key={item.request_line_id} hover>
-                          <TableCell>
-                            <Typography variant="body2" fontWeight={600}>
-                              {item.material_code}
-                            </Typography>
-                            {item.material_desc && (
-                              <Typography variant="caption" color="text.secondary">
-                                {item.material_desc}
-                              </Typography>
-                            )}
-                          </TableCell>
-                          <TableCell>{item.production_line}</TableCell>
-                          <TableCell align="right">{formatQty(item.qty_requested, item.uom)}</TableCell>
-                          <TableCell>{extractReturnCause(item.note)}</TableCell>
-                          <TableCell>
-                            <Typography variant="body2">{item.requested_by_name}</Typography>
-                            <Typography variant="caption" color="text.secondary">
-                              ID {item.requested_by_personnel_id}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>{formatElapsed(item.requested_at)}</TableCell>
-                          <TableCell align="right">
-                            <Stack direction="column" spacing={1} alignItems="flex-end">
-                              <Stack direction="row" spacing={1}>
-                                <Button
-                                  size="small"
-                                  variant="contained"
-                                  color="warning"
-                                  startIcon={<UndoIcon />}
-                                  disabled={
-                                    confirmReturnMutation.isPending &&
-                                    confirmReturnMutation.variables === item.request_line_id
-                                  }
-                                  onClick={() => confirmReturnMutation.mutate(item.request_line_id)}
-                                >
-                                  Confirm received
-                                </Button>
-                                <Button
-                                  size="small"
-                                  variant="outlined"
-                                  color="error"
-                                  startIcon={<CancelIcon />}
-                                  onClick={() => {
-                                    setRejectingId(item.request_line_id);
-                                    setRejectReason('');
-                                  }}
-                                >
-                                  Reject
-                                </Button>
-                              </Stack>
-                              {rejectingId === item.request_line_id && (
-                                <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-                                  <TextField
-                                    size="small"
-                                    label="Reject reason"
-                                    value={rejectReason}
-                                    onChange={(e) => setRejectReason(e.target.value)}
-                                  />
-                                  <Button
-                                    size="small"
-                                    color="error"
-                                    variant="contained"
-                                    disabled={rejectReason.trim() === '' || rejectReturnMutation.isPending}
-                                    onClick={() =>
-                                      rejectReturnMutation.mutate({
-                                        requestLineId: item.request_line_id,
-                                        reason: rejectReason.trim(),
-                                      })
-                                    }
-                                  >
-                                    Submit
-                                  </Button>
-                                </Stack>
-                              )}
-                            </Stack>
-                          </TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
-            </Paper>
-          )}
-
-          {returnsTab === 'history' && (
-            <Paper>
-              {returnsHistoryQuery.isLoading ? (
-                <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}>
-                  <CircularProgress />
-                </Box>
-              ) : (returnsHistoryQuery.data ?? []).length === 0 ? (
-                <Box sx={{ py: 6, textAlign: 'center' }}>
-                  <Typography color="text.secondary">No return history yet.</Typography>
-                </Box>
-              ) : (
-                <TableContainer sx={STICKY_TABLE_CONTAINER_SX}>
-                  <Table stickyHeader>
-                    <TableHead>
-                      <TableRow sx={{ bgcolor: '#CFD8DC' }}>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Line</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Qty</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Cause</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Requested by</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Result</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Actioned by</TableCell>
-                        <TableCell sx={STICKY_HEADER_CELL_SX}>Date</TableCell>
-                      </TableRow>
-                    </TableHead>
-                    <TableBody>
-                      {(returnsHistoryQuery.data ?? []).map((item) => (
-                        <TableRow key={item.request_line_id} hover>
-                          <TableCell>
-                            <Typography variant="body2" fontWeight={600}>
-                              {item.material_code}
-                            </Typography>
-                            {item.material_desc && (
-                              <Typography variant="caption" color="text.secondary">
-                                {item.material_desc}
-                              </Typography>
-                            )}
-                          </TableCell>
-                          <TableCell>{item.production_line}</TableCell>
-                          <TableCell align="right">{formatQty(item.qty_requested, item.uom)}</TableCell>
-                          <TableCell>{extractReturnCause(item.note)}</TableCell>
-                          <TableCell>
-                            <Typography variant="body2">{item.requested_by_name}</Typography>
-                            <Typography variant="caption" color="text.secondary">
-                              ID {item.requested_by_personnel_id}
-                            </Typography>
-                          </TableCell>
-                          <TableCell>
-                            {item.status === 'DONE' ? (
-                              <Chip size="small" color="success" label="Received" />
-                            ) : (
-                              <Stack spacing={0.25}>
-                                <Chip size="small" color="error" label="Rejected" />
-                                {item.rejected_reason && (
-                                  <Typography variant="caption" color="text.secondary">
-                                    {item.rejected_reason}
-                                  </Typography>
-                                )}
-                              </Stack>
-                            )}
-                          </TableCell>
-                          <TableCell>{item.actioned_by_name ?? '—'}</TableCell>
-                          <TableCell>{item.actioned_at ? formatTimestamp(item.actioned_at) : '—'}</TableCell>
-                        </TableRow>
-                      ))}
-                    </TableBody>
-                  </Table>
-                </TableContainer>
-              )}
-            </Paper>
-          )}
-        </>
-      )}
 
       <Snackbar
         open={toast !== null}
-        autoHideDuration={6000}
+        autoHideDuration={toast?.action ? null : 6000}
         onClose={() => setToast(null)}
         anchorOrigin={{ vertical: 'bottom', horizontal: 'center' }}
+        sx={{ maxWidth: { xs: '95vw', sm: 560 } }}
       >
         {toast ? (
-          <Alert severity={toast.severity} onClose={() => setToast(null)} sx={{ width: '100%' }}>
+          <Alert
+            severity={toast.severity}
+            onClose={() => setToast(null)}
+            sx={{
+              width: '100%',
+              alignItems: 'center',
+              '& .MuiAlert-action': { alignItems: 'center', pt: 0 },
+            }}
+            action={
+              toast.action ? (
+                <Button
+                  variant="outlined"
+                  color="inherit"
+                  size="small"
+                  onClick={() => {
+                    toast.action?.onClick();
+                    setToast(null);
+                  }}
+                  sx={{
+                    whiteSpace: 'nowrap',
+                    fontWeight: 700,
+                    borderColor: 'currentColor',
+                    ml: 1,
+                  }}
+                >
+                  {toast.action.label}
+                </Button>
+              ) : undefined
+            }
+          >
             {toast.msg}
           </Alert>
         ) : undefined}
@@ -1107,86 +916,19 @@ interface ManualBoxAddProps {
 // the latest LT10 import. Enter HU + qty; the server applies the same over-feed
 // guard (capped to the line's remaining need) as a normal scan.
 function ManualBoxAdd({ requestLineId, onResult, onError }: ManualBoxAddProps) {
-  const queryClient = useQueryClient();
-  const [hu, setHu] = useState('');
-  const [qty, setQty] = useState('');
-
-  const mutation = useMutation({
-    mutationFn: async (payload: ManualBoxRequest) => {
-      const { data } = await apiClient.post<ScanResult>(
-        `/warehouse/request-lines/${requestLineId}/manual-box`,
-        payload,
-      );
-      return data;
-    },
-    onSuccess: (result) => {
-      onResult(result);
-      setHu('');
-      setQty('');
-      queryClient.invalidateQueries({ queryKey: ['line-scans', requestLineId] });
-      queryClient.invalidateQueries({ queryKey: ['line-boxes', requestLineId] });
-    },
-    onError,
-  });
-
-  const parsedQty = qty.trim() === '' ? NaN : Number(qty);
-  const canAdd =
-    hu.trim() !== '' && Number.isFinite(parsedQty) && parsedQty > 0 && !mutation.isPending;
-
-  function submit() {
-    if (!canAdd) return;
-    mutation.mutate({ hu: hu.trim(), qty: parsedQty });
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
-    if (event.key !== 'Enter') return;
-    event.preventDefault();
-    submit();
-  }
+  void requestLineId;
+  void onResult;
+  void onError;
 
   return (
     <Box sx={{ mx: 2, mb: 2 }}>
       <Typography variant="subtitle2" gutterBottom>
-        Add a box manually (not in the list)
+        Manual box creation
       </Typography>
-      <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'flex-start' }}>
-        <TextField
-          label="HU"
-          size="small"
-          placeholder="HU / box number"
-          value={hu}
-          onChange={(e) => setHu(e.target.value)}
-          onKeyDown={handleKeyDown}
-          autoComplete="off"
-          disabled={mutation.isPending}
-          sx={{ minWidth: 220 }}
-        />
-        <TextField
-          label="Qty"
-          size="small"
-          type="number"
-          value={qty}
-          onChange={(e) => setQty(e.target.value)}
-          onKeyDown={handleKeyDown}
-          inputProps={{ min: 0, step: 'any' }}
-          autoComplete="off"
-          disabled={mutation.isPending}
-          sx={{ width: 140 }}
-        />
-        <Button
-          variant="outlined"
-          startIcon={<AddBoxIcon />}
-          onClick={submit}
-          disabled={!canAdd}
-          sx={{ height: 40 }}
-        >
-          Add box
-        </Button>
-      </Stack>
-      <Typography variant="caption" color="text.secondary" sx={{ mt: 1, display: 'block' }}>
-        For old/leftover stock not in the latest import. Capped to the remaining needed
-        amount, same as a scan.
-      </Typography>
+      <Alert severity="info" sx={{ mt: 1 }}>
+        Warehouse cannot create manual HU boxes. Please use the procurement flow for box creation,
+        then feed it here by normal scan.
+      </Alert>
     </Box>
   );
 }

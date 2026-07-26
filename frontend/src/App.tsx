@@ -11,12 +11,14 @@ import { Home } from './pages/Home';
 import { ImportPage } from './pages/ImportPage';
 import { Login } from './pages/Login';
 import { PreparationDemand } from './pages/PreparationDemand';
+import { PreparationReturnHistory } from './pages/PreparationReturnHistory';
 import { ProductionNew } from './pages/ProductionNew';
 import { ProductionRequests } from './pages/ProductionRequests';
 import { StockControl } from './pages/StockControl';
 import { StockHistory } from './pages/StockHistory';
 import { UnplannedApprovals } from './pages/UnplannedApprovals';
 import { WarehousePrep } from './pages/WarehousePrep';
+import { WarehouseReturns } from './pages/WarehouseReturns';
 
 export default function App() {
   return (
@@ -65,6 +67,18 @@ export default function App() {
           }
         />
         <Route
+          path="/app/preparation/returns"
+          element={
+            <ProtectedRoute allowedRoles={['preparer']}>
+              <PreparationReturnHistory />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/app/preparation/returns-history"
+          element={<Navigate to="/app/preparation/returns" replace />}
+        />
+        <Route
           path="/app/board"
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
@@ -85,6 +99,14 @@ export default function App() {
           element={
             <ProtectedRoute allowedRoles={['logistics']}>
               <WarehousePrep />
+            </ProtectedRoute>
+          }
+        />
+        <Route
+          path="/app/warehouse-returns"
+          element={
+            <ProtectedRoute allowedRoles={['logistics']}>
+              <WarehouseReturns />
             </ProtectedRoute>
           }
         />

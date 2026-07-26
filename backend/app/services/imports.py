@@ -62,11 +62,14 @@ COL_FERT = "FERT"  # canonical name used internally for the finished good
 FERT_HEADERS = ["FERT", "Material"]
 COL_LINE = "Production line"
 COL_MATERIAL = "ROH & HALB"  # the raw / half material (ROH & HALB)
-COL_DESCRIPTION = "Material description"
-COL_QTY_PER = "Component Quantity Needed"
-COL_UOM = "Component UoM"
-# FERT is validated separately (via its aliases); these are the rest.
-PLAN_REQUIRED_COLUMNS = [COL_LINE, COL_MATERIAL, COL_DESCRIPTION, COL_QTY_PER, COL_UOM]
+COL_QTY_PER = "Component Quantity Needed"  # optional; ignored if absent
+# FERT is validated separately (via its aliases); these are the only hard
+# requirements. Quantity-per-unit is OPTIONAL here — the Materials master
+# (Materials tab / bulk import) is the single source of truth for a material's
+# description and UoM, so the plan import never reads or writes either; it only
+# needs to know which materials a FERT/line uses and how much is needed per
+# day (the date columns).
+PLAN_REQUIRED_COLUMNS = [COL_LINE, COL_MATERIAL]
 SKIP_VALUES = {"0", "", "nan", "None", None}
 
 
@@ -261,19 +264,21 @@ def read_plan(filepath: str) -> tuple[pd.DataFrame, pd.DataFrame]:
     df[COL_FERT] = df[COL_FERT].astype(str).str.strip()
     df[COL_MATERIAL] = df[COL_MATERIAL].astype(str).str.strip()
     df[COL_LINE] = df[COL_LINE].astype(str).str.strip()
-    df[COL_UOM] = df[COL_UOM].fillna("PC").astype(str).str.strip()
-    df[COL_DESCRIPTION] = df[COL_DESCRIPTION].fillna("").astype(str).str.strip()
-    df[COL_QTY_PER] = pd.to_numeric(df[COL_QTY_PER], errors="coerce")
+    # Optional columns — only parsed if the sheet actually has them; never
+    # required, never used to overwrite the Materials master (see note above).
+    df[COL_QTY_PER] = (
+        pd.to_numeric(df[COL_QTY_PER], errors="coerce") if COL_QTY_PER in df.columns else None
+    )
 
     df = df[~df[COL_LINE].isin(SKIP_VALUES)]
     df = df[~df[COL_FERT].isin(SKIP_VALUES)]
 
     bom_df = (
-        df[[COL_LINE, COL_FERT, COL_MATERIAL, COL_DESCRIPTION, COL_UOM, COL_QTY_PER]]
+        df[[COL_LINE, COL_FERT, COL_MATERIAL, COL_QTY_PER]]
         .drop_duplicates(subset=[COL_LINE, COL_FERT, COL_MATERIAL])
         .rename(columns={
             COL_LINE: "line_name", COL_FERT: "part_number", COL_MATERIAL: "material_code",
-            COL_DESCRIPTION: "description", COL_UOM: "uom", COL_QTY_PER: "qty_per_unit",
+            COL_QTY_PER: "qty_per_unit",
         })
     )
 
@@ -329,24 +334,19 @@ def upsert_plan(conn: Connection, daily_df: pd.DataFrame, bom_df: pd.DataFrame) 
             {"n": line_name},
         )
 
-    mat_info = bom_df.groupby("material_code").first()[["description", "uom"]].reset_index()
-    for _, row in mat_info.iterrows():
+    # The Materials master (Materials tab / bulk import) owns description/UoM/
+    # type/scope — this import only needs to guarantee the material_code row
+    # exists so the BOM foreign key is valid. It never sets/overwrites those
+    # fields, so every material always has exactly one place its info comes from.
+    for material_code in bom_df["material_code"].unique():
         exists = conn.execute(
             text("SELECT 1 FROM materials WHERE material_code = :mc"),
-            {"mc": row["material_code"]},
+            {"mc": material_code},
         ).first()
-        if exists:
+        if not exists:
             conn.execute(
-                text("UPDATE materials SET description = :d, uom = :u WHERE material_code = :mc"),
-                {"d": row["description"], "u": row["uom"], "mc": row["material_code"]},
-            )
-        else:
-            conn.execute(
-                text(
-                    "INSERT INTO materials (material_code, description, uom) "
-                    "VALUES (:mc, :d, :u)"
-                ),
-                {"mc": row["material_code"], "d": row["description"], "u": row["uom"]},
+                text("INSERT INTO materials (material_code) VALUES (:mc)"),
+                {"mc": material_code},
             )
 
     pn_ids: dict[tuple[str, str], int] = {}
@@ -427,6 +427,193 @@ def upsert_plan(conn: Connection, daily_df: pd.DataFrame, bom_df: pd.DataFrame) 
         "weeks_covered": len(week_starts),
         "replaced_dates": dates_in_file,
     }
+
+
+# ---------------------------------------------------------------------------
+# Materials master (bulk fix for description/uom/material_type)
+# ---------------------------------------------------------------------------
+# This is a separate, deliberately simple import: it only ever UPSERTs rows in
+# ``materials`` (never deletes), because material_code is referenced by FK from
+# stock/bom/daily_plan/request_lines/scans/feed_history — removing a material row
+# here would orphan history. Use this to bulk-correct the material catalog
+# (unit of measure, description, FERT/HALB/ROH type) without waiting for the
+# next weekly-plan/LT10 import to happen to touch those codes.
+MATERIALS_SHEET = 0  # first sheet
+
+# Accepted header names (case-insensitive), first match wins per field.
+_MATERIALS_COLUMN_ALIASES: dict[str, list[str]] = {
+    "material_code": ["material code", "material_code", "material"],
+    "description": ["description", "material description"],
+    "uom": ["uom", "unit", "unit of measure", "component uom"],
+    "material_type": ["material type", "material_type", "type"],
+    "request_scope": ["request scope", "request_scope", "scope", "requested by"],
+}
+VALID_MATERIAL_TYPES = {"FERT", "HALB", "ROH"}
+# Which request screen should list the material as requestable: preparation-area
+# only, team-leader only, or both. NULL/unrecognised = unclassified, treated as
+# visible in BOTH pickers (fail open — never hide a not-yet-classified material).
+VALID_REQUEST_SCOPES = {"PREP", "TL", "BOTH"}
+
+
+def read_materials(filepath: str) -> pd.DataFrame:
+    """Read + clean a materials-master Excel into (material_code, description, uom,
+    material_type) rows. Raises ValueError with a clear message if invalid."""
+    try:
+        raw = pd.read_excel(filepath, sheet_name=MATERIALS_SHEET, header=0, dtype=str)
+    except Exception as exc:  # noqa: BLE001 - surface a clean message to the user
+        raise ValueError(f"Could not read the Excel file: {exc}") from exc
+
+    lookup = {str(c).strip().lower(): c for c in raw.columns}
+    resolved: dict[str, str] = {}
+    for field, aliases in _MATERIALS_COLUMN_ALIASES.items():
+        for alias in aliases:
+            if alias in lookup:
+                resolved[field] = lookup[alias]
+                break
+
+    if "material_code" not in resolved:
+        raise ValueError(
+            "Materials file is missing a material code column "
+            "(expected one of: Material code, Material)."
+        )
+
+    df = pd.DataFrame({"material_code": raw[resolved["material_code"]]})
+    df["description"] = raw[resolved["description"]] if "description" in resolved else None
+    df["uom"] = raw[resolved["uom"]] if "uom" in resolved else None
+    df["material_type"] = raw[resolved["material_type"]] if "material_type" in resolved else None
+    df["request_scope"] = raw[resolved["request_scope"]] if "request_scope" in resolved else None
+
+    df["material_code"] = df["material_code"].astype(str).str.strip()
+    df = df[~df["material_code"].isin({"", "nan", "None", "0"})]
+
+    df["description"] = df["description"].apply(
+        lambda v: None if v is None or pd.isna(v) else str(v).strip() or None
+    )
+    df["uom"] = df["uom"].apply(
+        lambda v: None if v is None or pd.isna(v) else str(v).strip().upper() or None
+    )
+
+    def _clean_type(v: object) -> str | None:
+        if v is None or pd.isna(v):
+            return None
+        cleaned = str(v).strip().upper()
+        return cleaned if cleaned in VALID_MATERIAL_TYPES else None
+
+    def _clean_scope(v: object) -> str | None:
+        if v is None or pd.isna(v):
+            return None
+        cleaned = str(v).strip().upper()
+        # Accept a few friendly synonyms in addition to the canonical values.
+        if cleaned in {"PREPARATION", "PREPARER", "WAREHOUSE"}:
+            return "PREP"
+        if cleaned in {"TEAM LEADER", "TEAM_LEADER", "LEADER"}:
+            return "TL"
+        if cleaned in {"ALL", "BOTH"}:
+            return "BOTH"
+        return cleaned if cleaned in VALID_REQUEST_SCOPES else None
+
+    df["material_type"] = df["material_type"].apply(_clean_type)
+    df["request_scope"] = df["request_scope"].apply(_clean_scope)
+
+    df = df.drop_duplicates(subset=["material_code"], keep="last")
+    if df.empty:
+        raise ValueError("No usable material rows found after cleaning.")
+    return df
+
+
+def upsert_materials(conn: Connection, df: pd.DataFrame) -> int:
+    """Upsert the materials master catalog. Never deletes — only creates/updates
+    the fields actually present (non-null) in the file, so a blank cell in the
+    upload does NOT wipe out an existing value."""
+    written = 0
+    for _, row in df.iterrows():
+        mc = row["material_code"]
+        exists = conn.execute(
+            text("SELECT 1 FROM materials WHERE material_code = :mc"), {"mc": mc}
+        ).first()
+        if exists:
+            sets = []
+            params: dict[str, object] = {"mc": mc}
+            if row["description"] is not None:
+                sets.append("description = :description")
+                params["description"] = row["description"]
+            if row["uom"] is not None:
+                sets.append("uom = :uom")
+                params["uom"] = row["uom"]
+            if row["material_type"] is not None:
+                sets.append("material_type = :material_type")
+                params["material_type"] = row["material_type"]
+            if row["request_scope"] is not None:
+                sets.append("request_scope = :request_scope")
+                params["request_scope"] = row["request_scope"]
+            if sets:
+                conn.execute(
+                    text(f"UPDATE materials SET {', '.join(sets)} WHERE material_code = :mc"),
+                    params,
+                )
+        else:
+            conn.execute(
+                text(
+                    "INSERT INTO materials "
+                    "(material_code, description, uom, material_type, request_scope) "
+                    "VALUES (:mc, :description, :uom, :material_type, :request_scope)"
+                ),
+                {
+                    "mc": mc,
+                    "description": row["description"],
+                    "uom": row["uom"],
+                    "material_type": row["material_type"],
+                    "request_scope": row["request_scope"],
+                },
+            )
+        written += 1
+    return written
+
+
+def run_materials_import(
+    db: Session, filepath: str, source_file: str, user_id: int | None
+) -> ImportResult:
+    """Import a materials-master Excel uploaded through the app; returns a summary."""
+    try:
+        df = read_materials(filepath)
+        rows = upsert_materials(db.connection(), df)
+    except ValueError as exc:
+        _fail(db, "materials", source_file, str(exc), user_id)
+    except Exception as exc:  # noqa: BLE001 - surface the real unexpected failure
+        db.rollback()
+        log_import(
+            db,
+            import_type="materials",
+            source_file=source_file,
+            rows_loaded=0,
+            status="FAILED",
+            message=str(exc),
+            imported_by=user_id,
+        )
+        db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Materials import failed: {exc}",
+        ) from exc
+
+    message = f"{rows} materials upserted"
+    log_import(
+        db,
+        import_type="materials",
+        source_file=source_file,
+        rows_loaded=rows,
+        status="OK",
+        message=message,
+        imported_by=user_id,
+    )
+    db.commit()
+    return ImportResult(
+        import_type="materials",
+        source_file=source_file,
+        status="OK",
+        rows_loaded=rows,
+        message=message,
+    )
 
 
 # ---------------------------------------------------------------------------
