@@ -6,16 +6,19 @@ import {
   Button,
   CircularProgress,
   Container,
+  Link,
   Paper,
   Stack,
-  TextField,
   Typography,
+  TextField,
 } from '@mui/material';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
+import { useAuth } from '../auth/AuthContext';
 
 export function ChangePassword() {
+  const { user, logout } = useAuth();
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
@@ -70,6 +73,14 @@ export function ChangePassword() {
             <Typography color="text.secondary" sx={{ mt: 0.5 }}>
               For security, set your own password before continuing.
             </Typography>
+            {user && (
+              <Typography color="text.secondary" sx={{ mt: 1 }}>
+                Signed in as <strong>{user.full_name}</strong> ({user.personnel_id}).{' '}
+                <Link component="button" type="button" onClick={logout} underline="hover">
+                  Not you? Log out
+                </Link>
+              </Typography>
+            )}
           </Box>
 
           {error && <Alert severity="error">{error}</Alert>}
