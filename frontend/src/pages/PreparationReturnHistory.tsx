@@ -2,6 +2,8 @@ import { useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
+  Avatar,
+  AvatarGroup,
   Box,
   Chip,
   CircularProgress,
@@ -16,6 +18,7 @@ import {
   TableRow,
   Tabs,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 
@@ -111,6 +114,19 @@ function formatTimestamp(iso: string | null): string {
 
 function formatQty(qty: number, uom: string | null): string {
   return `${qty} ${uom ?? 'pc'}`;
+}
+
+const AVATAR_PALETTE = ['#7E22CE', '#1D4ED8', '#059669', '#D97706', '#DC2626', '#0891B2', '#BE185D', '#4D7C0F'];
+
+function initials(name: string): string {
+  const parts = name.trim().split(/\s+/).filter(Boolean);
+  if (parts.length === 0) return '?';
+  if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
+  return (parts[0][0] + parts[parts.length - 1][0]).toUpperCase();
+}
+
+function avatarColor(seed: number): string {
+  return AVATAR_PALETTE[Math.abs(seed) % AVATAR_PALETTE.length];
 }
 
 function statusChip(kind: 'REQUEST' | 'RETURN', status: RequestLineStatus): {
@@ -258,16 +274,47 @@ export function PreparationReturnHistory() {
     });
   }, [rows, filter, search, materialSearch, requestedBySearch]);
 
+  const sharedUsers = useMemo(() => {
+    const byId = new Map<number, { name: string; personnelId: string }>();
+    for (const req of requestsQuery.data ?? []) {
+      if (!byId.has(req.requested_by)) {
+        byId.set(req.requested_by, {
+          name: req.requested_by_name?.trim() || `User #${req.requested_by}`,
+          personnelId: req.requested_by_personnel_id?.trim() || '-',
+        });
+      }
+    }
+    return Array.from(byId.entries())
+      .map(([id, u]) => ({ id, ...u }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [requestsQuery.data]);
+
   return (
     <Stack spacing={3}>
-      <Box>
-        <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>
-          Shared Preparation History
-        </Typography>
-        <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.25 }}>
-          Requests and returns from users sharing your preparation area
-        </Typography>
-      </Box>
+      <Stack direction="row" justifyContent="space-between" alignItems="flex-start" flexWrap="wrap" gap={1.5}>
+        <Box>
+          <Typography component="h1" variant="h4" sx={{ fontWeight: 700 }}>
+            Shared Preparation History
+          </Typography>
+          <Typography color="text.secondary" sx={{ fontSize: 13, mt: 0.25 }}>
+            Requests and returns from users sharing your preparation area
+          </Typography>
+        </Box>
+        {sharedUsers.length > 0 && (
+          <Stack alignItems="flex-end" spacing={0.5}>
+            <Typography variant="caption" color="text.secondary">
+              Sharing this zone ({sharedUsers.length})
+            </Typography>
+            <AvatarGroup max={8} sx={{ '& .MuiAvatar-root': { width: 34, height: 34, fontSize: 13, fontWeight: 700 } }}>
+              {sharedUsers.map((u) => (
+                <Tooltip key={u.id} title={`${u.name} (ID ${u.personnelId})`}>
+                  <Avatar sx={{ bgcolor: avatarColor(u.id) }}>{initials(u.name)}</Avatar>
+                </Tooltip>
+              ))}
+            </AvatarGroup>
+          </Stack>
+        )}
+      </Stack>
 
       <Paper sx={{ px: 2, pt: 1 }}>
         <Tabs value={filter} onChange={(_, v: ActivityFilter) => setFilter(v)}>

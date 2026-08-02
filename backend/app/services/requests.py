@@ -716,41 +716,20 @@ def search_material_references(
 def create_preparation_request(
     db: Session, user: User, payload: PreparationRequestCreate
 ) -> Request:
-    fallback_line_name = "Preparation"
     allowed_line_ids = assigned_line_ids(db, user.id)
     chosen_line_id = payload.production_line_id
     if chosen_line_id is None:
         if allowed_line_ids:
             chosen_line_id = min(allowed_line_ids)
         else:
-            chosen_line_id = db.scalar(
-                select(ProductionLine.id)
-                .where(ProductionLine.is_active.is_(True))
-                .order_by(ProductionLine.name)
-                .limit(1)
+            # Never guess: an unassigned preparer has no shared area to attach
+            # the request to, so their history would silently attach to a
+            # random line and never show up in the shared preparation history.
+            raise HTTPException(
+                status.HTTP_409_CONFLICT,
+                "You are not assigned to a preparation zone yet. "
+                "Ask an admin to assign one in Admin > Users.",
             )
-            if chosen_line_id is None:
-                # Prep demand should still route in environments where lines exist
-                # but none are currently marked active.
-                chosen_line_id = db.scalar(
-                    select(ProductionLine.id)
-                    .order_by(ProductionLine.name)
-                    .limit(1)
-                )
-            if chosen_line_id is None:
-                fallback = db.scalar(
-                    select(ProductionLine).where(
-                        ProductionLine.name == fallback_line_name
-                    )
-                )
-                if fallback is None:
-                    fallback = ProductionLine(
-                        name=fallback_line_name,
-                        is_active=True,
-                    )
-                    db.add(fallback)
-                    db.flush()
-                chosen_line_id = fallback.id
     elif allowed_line_ids and chosen_line_id not in allowed_line_ids:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,

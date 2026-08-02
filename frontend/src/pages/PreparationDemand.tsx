@@ -5,6 +5,7 @@ import {
   Alert,
   Box,
   Button,
+  Checkbox,
   Chip,
   CircularProgress,
   Dialog,
@@ -17,6 +18,8 @@ import {
   Stack,
   TextField,
   Typography,
+  useMediaQuery,
+  useTheme,
 } from '@mui/material';
 
 import { apiClient } from '../api/client';
@@ -94,6 +97,8 @@ function loadDraft(): DraftState {
 
 export function PreparationDemand() {
   const queryClient = useQueryClient();
+  const theme = useTheme();
+  const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
 
   const [search, setSearch] = useState(() => loadDraft().search);
   const [selectedRef, setSelectedRef] = useState<MaterialReference | null>(null);
@@ -232,6 +237,30 @@ export function PreparationDemand() {
     },
   });
 
+  const bulkReceiveMutation = useMutation({
+    mutationFn: async (lineIds: number[]) => {
+      const results = await Promise.allSettled(
+        lineIds.map((lineId) => apiClient.patch(`/request-lines/${lineId}/receive`)),
+      );
+      const failed = results.filter((r) => r.status === 'rejected').length;
+      return { total: lineIds.length, failed };
+    },
+    onSuccess: ({ total, failed }) => {
+      queryClient.invalidateQueries({ queryKey: ['my-requests'] });
+      if (failed > 0) {
+        setToast({
+          type: 'error',
+          message: `Confirmed ${total - failed} of ${total} receipts - ${failed} failed, please retry those.`,
+        });
+      } else {
+        setToast({ type: 'success', message: `Confirmed ${total} receipt${total === 1 ? '' : 's'}.` });
+      }
+    },
+    onError: (error) => {
+      setToast({ type: 'error', message: apiErrorMessage(error, 'Failed to confirm receipts.') });
+    },
+  });
+
   const pendingReceiptItems = useMemo<PendingReceiptItem[]>(() => {
     const out: PendingReceiptItem[] = [];
     for (const request of myRequestsQuery.data ?? []) {
@@ -253,6 +282,32 @@ export function PreparationDemand() {
       return bTs - aTs;
     });
   }, [myRequestsQuery.data]);
+
+  const [selectedLineIds, setSelectedLineIds] = useState<Set<number>>(new Set());
+
+  // Default to "all selected" whenever the pending list changes while the dialog is open
+  // (first opened, or shrunk after a partial/bulk confirm) so bulk-confirm is one click.
+  useEffect(() => {
+    if (!pendingReceiptOpen) return;
+    setSelectedLineIds(new Set(pendingReceiptItems.map((item) => item.lineId)));
+  }, [pendingReceiptOpen, pendingReceiptItems]);
+
+  function toggleLineSelected(lineId: number) {
+    setSelectedLineIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(lineId)) next.delete(lineId);
+      else next.add(lineId);
+      return next;
+    });
+  }
+
+  function toggleSelectAll() {
+    setSelectedLineIds((prev) =>
+      prev.size === pendingReceiptItems.length
+        ? new Set()
+        : new Set(pendingReceiptItems.map((item) => item.lineId)),
+    );
+  }
 
   function send() {
     if (!typedReference) {
@@ -464,6 +519,7 @@ export function PreparationDemand() {
         onClose={() => setPendingReceiptOpen(false)}
         fullWidth
         maxWidth="md"
+        fullScreen={isMobile}
       >
         <DialogTitle>Pending receipts need attention</DialogTitle>
         <DialogContent>
@@ -471,6 +527,17 @@ export function PreparationDemand() {
             Warehouse already completed some items, but they are not received yet. Please confirm receipt
             first, or ignore and continue.
           </DialogContentText>
+          <Box sx={{ display: 'flex', alignItems: 'center', mb: 0.5 }}>
+            <Checkbox
+              size="small"
+              checked={pendingReceiptItems.length > 0 && selectedLineIds.size === pendingReceiptItems.length}
+              indeterminate={selectedLineIds.size > 0 && selectedLineIds.size < pendingReceiptItems.length}
+              onChange={toggleSelectAll}
+            />
+            <Typography variant="body2">
+              Select all ({selectedLineIds.size}/{pendingReceiptItems.length})
+            </Typography>
+          </Box>
           <Paper variant="outlined" sx={{ maxHeight: 320, overflowY: 'auto' }}>
             <Stack divider={<Divider flexItem />}>
               {pendingReceiptItems.map((item) => (
@@ -486,22 +553,29 @@ export function PreparationDemand() {
                     flexDirection: { xs: 'column', sm: 'row' },
                   }}
                 >
-                  <Box>
-                    <Typography variant="body2" fontWeight={600}>
-                      {item.materialCode}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary" display="block">
-                      Qty fed: {formatQty(item.qtyFed, item.uom)}
-                    </Typography>
-                    <Typography variant="caption" color="text.secondary" display="block">
-                      WH done: {formatTimestampShort(item.whDoneAt)}
-                    </Typography>
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+                    <Checkbox
+                      size="small"
+                      checked={selectedLineIds.has(item.lineId)}
+                      onChange={() => toggleLineSelected(item.lineId)}
+                    />
+                    <Box>
+                      <Typography variant="body2" fontWeight={600}>
+                        {item.materialCode}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        Qty fed: {formatQty(item.qtyFed, item.uom)}
+                      </Typography>
+                      <Typography variant="caption" color="text.secondary" display="block">
+                        WH done: {formatTimestampShort(item.whDoneAt)}
+                      </Typography>
+                    </Box>
                   </Box>
                   <Button
                     size="small"
                     variant="outlined"
                     color="success"
-                    disabled={receiveMutation.isPending}
+                    disabled={receiveMutation.isPending || bulkReceiveMutation.isPending}
                     onClick={() => receiveMutation.mutate(item.lineId)}
                   >
                     Confirm received
@@ -511,9 +585,25 @@ export function PreparationDemand() {
             </Stack>
           </Paper>
         </DialogContent>
-        <DialogActions>
-          <Button onClick={() => setPendingReceiptOpen(false)}>Cancel</Button>
-          <Button variant="contained" onClick={continueSendIgnoringPending} disabled={!queuedPayload}>
+        <DialogActions sx={{ flexWrap: 'wrap', gap: 1, flexDirection: { xs: 'column-reverse', sm: 'row' } }}>
+          <Button onClick={() => setPendingReceiptOpen(false)} fullWidth={isMobile}>
+            Cancel
+          </Button>
+          <Button
+            variant="outlined"
+            color="success"
+            fullWidth={isMobile}
+            disabled={selectedLineIds.size === 0 || bulkReceiveMutation.isPending}
+            onClick={() => bulkReceiveMutation.mutate(Array.from(selectedLineIds))}
+          >
+            Confirm selected ({selectedLineIds.size})
+          </Button>
+          <Button
+            variant="contained"
+            fullWidth={isMobile}
+            onClick={continueSendIgnoringPending}
+            disabled={!queuedPayload}
+          >
             Ignore and send
           </Button>
         </DialogActions>

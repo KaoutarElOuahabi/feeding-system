@@ -171,7 +171,11 @@ def test_freeze_blocks_preparer_request(client, seed_users, catalog, make_user):
 
     blocked = client.post(
         "/requests/preparation",
-        json={"material_code": "M1", "quantity": 5},
+        json={
+            "production_line_id": catalog["line_active_id"],
+            "material_code": "M1",
+            "quantity": 5,
+        },
         headers=_auth(client, "8100"),
     )
     assert blocked.status_code == 400

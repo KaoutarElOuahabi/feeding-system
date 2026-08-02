@@ -11,6 +11,7 @@ class ProductionLineRead(BaseModel):
     id: int
     name: str
     is_active: bool
+    is_zone: bool
 
 
 class PartNumberRead(BaseModel):

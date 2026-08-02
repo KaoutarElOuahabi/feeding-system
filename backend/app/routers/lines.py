@@ -17,6 +17,7 @@ router = APIRouter(tags=["catalog"])
 
 @router.get("/production-lines", response_model=list[ProductionLineRead])
 def list_production_lines(
+    is_zone: bool | None = None,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> list[ProductionLine]:
@@ -25,6 +26,8 @@ def list_production_lines(
         .where(ProductionLine.is_active.is_(True))
         .order_by(ProductionLine.name)
     )
+    if is_zone is not None:
+        stmt = stmt.where(ProductionLine.is_zone.is_(is_zone))
     # Team leaders and preparers see only their assigned lines (their area);
     # other roles (warehouse, admin) see all active lines.
     if current_user.role in {"team_leader", "preparer"}:

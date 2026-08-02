@@ -181,7 +181,11 @@ def test_all_pns_cap_is_shared_across_preparation_and_tl_by_fed(client, seed_use
     # Preparer sends demand 6 (requesting is allowed regardless of cap until fed).
     prep = client.post(
         "/requests/preparation",
-        json={"material_code": "M1", "quantity": 6},
+        json={
+            "production_line_id": catalog["line_active_id"],
+            "material_code": "M1",
+            "quantity": 6,
+        },
         headers=_auth(client, "7001"),
     )
     assert prep.status_code == 201, prep.text

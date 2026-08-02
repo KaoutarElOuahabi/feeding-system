@@ -93,6 +93,7 @@ def get_history(
     line_id: int | None = None,
     result: str | None = None,  # "ON_TIME" | "LATE" | "NO_STOCK" to filter
     min_time_taken_hours: float | None = None,
+    max_time_taken_hours: float | None = None,
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> list[HistoryItem]:
@@ -105,6 +106,7 @@ def get_history(
         line_id=line_id,
         result=result,
         min_time_taken_hours=min_time_taken_hours,
+        max_time_taken_hours=max_time_taken_hours,
     )
 
 
@@ -116,6 +118,7 @@ def export_history(
     line_id: int | None = None,
     result: str | None = None,
     min_time_taken_hours: float | None = None,
+    max_time_taken_hours: float | None = None,
     current_user: User = Depends(require_logistics),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
@@ -128,6 +131,7 @@ def export_history(
         line_id=line_id,
         result=result,
         min_time_taken_hours=min_time_taken_hours,
+        max_time_taken_hours=max_time_taken_hours,
     )
     rows = [
         {

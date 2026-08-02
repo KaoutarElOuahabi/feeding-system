@@ -116,6 +116,18 @@ export function AdminUsers() {
     },
   });
 
+  // Real production lines come only from master-data import (LT10 / weekly
+  // plan) and are used for team leaders. Zones are manually managed here and
+  // used to group preparers so their demand history is shared.
+  const productionLines = useMemo(
+    () => (linesQuery.data ?? []).filter((l) => !l.is_zone),
+    [linesQuery.data],
+  );
+  const zoneLines = useMemo(
+    () => (linesQuery.data ?? []).filter((l) => l.is_zone),
+    [linesQuery.data],
+  );
+
   function invalidate() {
     queryClient.invalidateQueries({ queryKey: ['admin-users'] });
   }
@@ -169,22 +181,23 @@ export function AdminUsers() {
       setToast({ msg: apiErrorMessage(error, 'Failed to update lines.'), severity: 'error' }),
   });
 
-  const createLineMutation = useMutation({
+  const createZoneMutation = useMutation({
     mutationFn: async (name: string) => {
       const { data } = await apiClient.post<ProductionLine>('/admin/production-lines', {
         name,
         is_active: true,
+        is_zone: true,
       });
       return data;
     },
     onSuccess: (line) => {
-      setToast({ msg: `Line saved: ${line.name}`, severity: 'success' });
+      setToast({ msg: `Zone saved: ${line.name}`, severity: 'success' });
       setNewLineName('');
       queryClient.invalidateQueries({ queryKey: ['production-lines'] });
-      setSelectedLineIds((prev) => (prev.includes(line.id) ? prev : [...prev, line.id]));
+      setSelectedLineIds([line.id]);
     },
     onError: (error) =>
-      setToast({ msg: apiErrorMessage(error, 'Failed to create line.'), severity: 'error' }),
+      setToast({ msg: apiErrorMessage(error, 'Failed to create zone.'), severity: 'error' }),
   });
 
   const resetPasswordMutation = useMutation({
@@ -242,6 +255,11 @@ export function AdminUsers() {
   function handleLinesChange(event: SelectChangeEvent<number[]>) {
     const value = event.target.value;
     setSelectedLineIds(typeof value === 'string' ? [] : (value as number[]));
+  }
+
+  function handleZoneChange(event: SelectChangeEvent<number | ''>) {
+    const value = event.target.value;
+    setSelectedLineIds(value === '' ? [] : [Number(value)]);
   }
 
   const createValid =
@@ -453,7 +471,7 @@ export function AdminUsers() {
                                 startIcon={<EditIcon />}
                                 onClick={() => openLines(u)}
                               >
-                                Edit lines
+                                {u.role === 'preparer' ? 'Edit zone' : 'Edit lines'}
                               </Button>
                             )}
                             <Button
@@ -806,49 +824,80 @@ export function AdminUsers() {
         }}
       >
         <Typography variant="h2" sx={{ mb: 1 }}>
-          Assign lines — {linesTarget?.full_name}
+          {linesTarget?.role === 'preparer' ? 'Assign zone' : 'Assign lines'} — {linesTarget?.full_name}
         </Typography>
         <Stack spacing={1}>
-          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
-            <TextField
-              size="small"
-              label="New line name"
-              placeholder="Prep Diecasting"
-              value={newLineName}
-              onChange={(e) => setNewLineName(e.target.value)}
-              fullWidth
-            />
-            <Button
-              variant="outlined"
-              disabled={createLineMutation.isPending || newLineName.trim() === ''}
-              onClick={() => createLineMutation.mutate(newLineName.trim())}
-            >
-              Add line
-            </Button>
-          </Stack>
-          <FormControl fullWidth sx={{ mt: 1 }}>
-            <InputLabel id="lines-label">Production lines</InputLabel>
-            <Select<number[]>
-              labelId="lines-label"
-              multiple
-              value={selectedLineIds}
-              onChange={handleLinesChange}
-              input={<OutlinedInput label="Production lines" />}
-              renderValue={(selected) =>
-                (linesQuery.data ?? [])
-                  .filter((l) => selected.includes(l.id))
-                  .map((l) => l.name)
-                  .join(', ')
-              }
-            >
-              {(linesQuery.data ?? []).map((line) => (
-                <MenuItem key={line.id} value={line.id}>
-                  <Checkbox checked={selectedLineIds.includes(line.id)} />
-                  <ListItemText primary={line.name} />
-                </MenuItem>
-              ))}
-            </Select>
-          </FormControl>
+          {linesTarget?.role === 'preparer' ? (
+            <>
+              <Typography variant="body2" color="text.secondary">
+                Preparers don't work a production line — they share a "zone" (shared
+                id) with other preparers so their requests show up in each other's
+                Shared Preparation History.
+              </Typography>
+              <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1}>
+                <TextField
+                  size="small"
+                  label="New zone name"
+                  placeholder="Preparation - Zone A"
+                  value={newLineName}
+                  onChange={(e) => setNewLineName(e.target.value)}
+                  fullWidth
+                />
+                <Button
+                  variant="outlined"
+                  disabled={createZoneMutation.isPending || newLineName.trim() === ''}
+                  onClick={() => createZoneMutation.mutate(newLineName.trim())}
+                >
+                  Add zone
+                </Button>
+              </Stack>
+              <FormControl fullWidth sx={{ mt: 1 }}>
+                <InputLabel id="zone-label">Zone</InputLabel>
+                <Select<number | ''>
+                  labelId="zone-label"
+                  value={selectedLineIds[0] ?? ''}
+                  onChange={handleZoneChange}
+                  input={<OutlinedInput label="Zone" />}
+                >
+                  <MenuItem value="">
+                    <em>No zone</em>
+                  </MenuItem>
+                  {zoneLines.map((zone) => (
+                    <MenuItem key={zone.id} value={zone.id}>
+                      {zone.name}
+                    </MenuItem>
+                  ))}
+                </Select>
+              </FormControl>
+            </>
+          ) : (
+            <FormControl fullWidth sx={{ mt: 1 }}>
+              <InputLabel id="lines-label">Production lines</InputLabel>
+              <Select<number[]>
+                labelId="lines-label"
+                multiple
+                value={selectedLineIds}
+                onChange={handleLinesChange}
+                input={<OutlinedInput label="Production lines" />}
+                renderValue={(selected) =>
+                  productionLines
+                    .filter((l) => selected.includes(l.id))
+                    .map((l) => l.name)
+                    .join(', ')
+                }
+              >
+                {productionLines.map((line) => (
+                  <MenuItem key={line.id} value={line.id}>
+                    <Checkbox checked={selectedLineIds.includes(line.id)} />
+                    <ListItemText primary={line.name} />
+                  </MenuItem>
+                ))}
+              </Select>
+              <Typography variant="caption" color="text.secondary" sx={{ mt: 0.5 }}>
+                Production lines come from master-data import (LT10 / weekly plan) only.
+              </Typography>
+            </FormControl>
+          )}
         </Stack>
         <Stack direction="row" spacing={1} sx={{ mt: 2 }}>
           <Button onClick={() => setLinesTarget(null)} sx={{ width: { xs: '50%', sm: 'auto' } }}>

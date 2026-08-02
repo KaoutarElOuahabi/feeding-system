@@ -32,6 +32,13 @@ class ProductionLine(Base):
     is_active: Mapped[bool] = mapped_column(
         Boolean, nullable=False, server_default=true()
     )
+    # True for a manually-created "preparation zone" / shared-id (groups
+    # preparer-role users so their demand history is shared). False for a real
+    # production line, which is only ever created by the master-data import
+    # (LT10 / weekly plan) - never manually.
+    is_zone: Mapped[bool] = mapped_column(
+        Boolean, nullable=False, server_default=false()
+    )
 
 
 class PartNumber(Base):

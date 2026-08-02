@@ -83,6 +83,9 @@ class UserLinesUpdate(BaseModel):
 class ProductionLineCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     is_active: bool = True
+    # True to create a manually-managed preparation zone / shared-id instead of
+    # a real production line (those are only ever created by master-data import).
+    is_zone: bool = False
 
 
 class WeeklyAdjustmentSet(BaseModel):

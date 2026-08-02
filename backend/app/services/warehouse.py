@@ -1181,6 +1181,7 @@ def get_history(
     line_id: int | None = None,
     result: str | None = None,
     min_time_taken_hours: float | None = None,
+    max_time_taken_hours: float | None = None,
 ) -> list[HistoryItem]:
     """Traceability history for a day: processed lines with who/when/on-time.
 
@@ -1188,12 +1189,27 @@ def get_history(
     ``day`` (defaults to today, UTC). For each line it gathers who physically fed
     it (scanners), the batches fed, the time of the last scan as the "fed" time,
     and an ON_TIME / LATE verdict against the 2h target. ``result`` filters to
-    ON_TIME or LATE; read-only.
+    ON_TIME or LATE; ``min_time_taken_hours``/``max_time_taken_hours`` restrict to
+    a time-taken range (either bound may be omitted); read-only.
     """
     if min_time_taken_hours is not None and min_time_taken_hours < 0:
         raise HTTPException(
             status_code=422,
             detail="min_time_taken_hours must be >= 0",
+        )
+    if max_time_taken_hours is not None and max_time_taken_hours < 0:
+        raise HTTPException(
+            status_code=422,
+            detail="max_time_taken_hours must be >= 0",
+        )
+    if (
+        min_time_taken_hours is not None
+        and max_time_taken_hours is not None
+        and min_time_taken_hours > max_time_taken_hours
+    ):
+        raise HTTPException(
+            status_code=422,
+            detail="min_time_taken_hours cannot be greater than max_time_taken_hours",
         )
 
     day_start: datetime | None = None
@@ -1283,6 +1299,9 @@ def get_history(
     min_seconds = (
         float(min_time_taken_hours) * 3600.0 if min_time_taken_hours is not None else None
     )
+    max_seconds = (
+        float(max_time_taken_hours) * 3600.0 if max_time_taken_hours is not None else None
+    )
     normalized_result = result.upper() if result is not None else None
     for r in rows:
         fed_at = last_scan.get(r.request_line_id)
@@ -1297,6 +1316,8 @@ def get_history(
         elif normalized_result is not None and verdict != normalized_result:
             continue
         if min_seconds is not None and (taken is None or taken < min_seconds):
+            continue
+        if max_seconds is not None and (taken is None or taken > max_seconds):
             continue
         items.append(
             HistoryItem(
@@ -1574,7 +1595,10 @@ def confirm_return(db: Session, request_line_id: int, user: User) -> dict:
     now = _utcnow_naive()
 
     line.status = RequestLineStatus.DONE
-    line.qty_fed = Decimal("0")
+    # The returned quantity itself - not 0 - so Feeding History / exports show
+    # this row as "fed" the returned amount (it's excluded from fed-based weekly
+    # cap sums separately via Request.is_return, so this can't double-count).
+    line.qty_fed = qty_decimal
     line.prepared_by = user.id
     line.prepared_at = now
 

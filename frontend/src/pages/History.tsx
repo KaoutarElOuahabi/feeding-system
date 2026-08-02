@@ -38,7 +38,7 @@ import { apiErrorMessage } from '../api/errors';
 import type { HistoryItem, ProductionLine, RequestLineStatus } from '../api/types';
 
 type ResultFilter = 'ALL' | 'ON_TIME' | 'LATE' | 'NO_STOCK';
-type TimeThresholdFilter = 'ALL' | 'GT_2H' | 'GT_4H';
+type TimeThresholdFilter = 'ALL' | 'LT_30M' | 'LT_1H' | 'B_1_2H' | 'B_2_3H' | 'GT_4H';
 
 const RESULT_FILTERS: { value: ResultFilter; label: string }[] = [
   { value: 'ALL', label: 'All' },
@@ -47,10 +47,14 @@ const RESULT_FILTERS: { value: ResultFilter; label: string }[] = [
   { value: 'NO_STOCK', label: 'No stock' },
 ];
 
-const TIME_FILTERS: { value: TimeThresholdFilter; label: string; minHours: number | null }[] = [
-  { value: 'ALL', label: 'All time-taken', minHours: null },
-  { value: 'GT_2H', label: '>= 2h', minHours: 2 },
-  { value: 'GT_4H', label: '>= 4h', minHours: 4 },
+// Each preset is a [min, max] hours range (either bound may be null = unbounded).
+const TIME_FILTERS: { value: TimeThresholdFilter; label: string; minHours: number | null; maxHours: number | null }[] = [
+  { value: 'ALL', label: 'All time-taken', minHours: null, maxHours: null },
+  { value: 'LT_30M', label: '< 30 min', minHours: null, maxHours: 0.5 },
+  { value: 'LT_1H', label: '< 1h', minHours: null, maxHours: 1 },
+  { value: 'B_1_2H', label: '1h – 2h', minHours: 1, maxHours: 2 },
+  { value: 'B_2_3H', label: '2h – 3h', minHours: 2, maxHours: 3 },
+  { value: 'GT_4H', label: '> 4h', minHours: 4, maxHours: null },
 ];
 
 const STATUS_LABEL: Record<RequestLineStatus, string> = {
@@ -138,6 +142,12 @@ export function History() {
     },
   });
 
+  // Preset entries map to a fixed [min, max] hours range.
+  function effectiveHoursRange(): { min: number | null; max: number | null } {
+    const preset = TIME_FILTERS.find((f) => f.value === timeFilter);
+    return { min: preset?.minHours ?? null, max: preset?.maxHours ?? null };
+  }
+
   const historyQuery = useQuery({
     queryKey: ['history', dateFrom, dateTo, lineId, result, timeFilter],
     queryFn: async () => {
@@ -146,8 +156,9 @@ export function History() {
       if (dateTo !== '') params.day_to = dateTo;
       if (lineId !== '') params.line_id = lineId;
       if (result !== 'ALL') params.result = result;
-      const minHours = TIME_FILTERS.find((f) => f.value === timeFilter)?.minHours;
-      if (minHours !== null && minHours !== undefined) params.min_time_taken_hours = minHours;
+      const { min, max } = effectiveHoursRange();
+      if (min !== null) params.min_time_taken_hours = min;
+      if (max !== null) params.max_time_taken_hours = max;
       const { data } = await apiClient.get<HistoryItem[]>('/warehouse/history', { params });
       return data;
     },
@@ -175,8 +186,9 @@ export function History() {
     if (dateTo !== '') params.day_to = dateTo;
     if (lineId !== '') params.line_id = lineId;
     if (result !== 'ALL') params.result = result;
-    const minHours = TIME_FILTERS.find((f) => f.value === timeFilter)?.minHours;
-    if (minHours !== null && minHours !== undefined) params.min_time_taken_hours = minHours;
+    const { min, max } = effectiveHoursRange();
+    if (min !== null) params.min_time_taken_hours = min;
+    if (max !== null) params.max_time_taken_hours = max;
     return params;
   }
 

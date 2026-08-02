@@ -24,6 +24,16 @@ backend/exports/
 
 # Weekly planning input files (raw data, not source)
 weekly_feeding_data_*.xlsx
+Feeding*Planning*.xlsx
+Feeding*Week*.xlsx
+
+# OneDrive sync-conflict artifacts (extensionless copies dropped in backend/)
+backend/1FA9A100
+backend/D049A100
+backend/DF2AA100
+
+# Local scratch notes, not project source
+OTHER_CHAT.md
 
 # Python
 __pycache__/

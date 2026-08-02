@@ -64,6 +64,7 @@ export interface ProductionLine {
   id: number;
   name: string;
   is_active: boolean;
+  is_zone: boolean;
 }
 
 export interface PartNumber {

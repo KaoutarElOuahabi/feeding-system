@@ -716,19 +716,21 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
           {rows.map(({ item, deadline }) => {
             const remaining = deadline - now;
             const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
-            
+            const isOverdue = planned && getTimerStatus(remaining) === 'critical';
+            const src = sourceMeta(item.requested_by_role);
+
             return (
               <Paper
                 key={item.request_line_id}
                 sx={{
                   p: 2,
                   borderRadius: 2,
-                  borderLeft: `4px solid ${sourceMeta(item.requested_by_role).border}`,
-                  bgcolor: sourceMeta(item.requested_by_role).rowBg,
+                  borderLeft: `4px solid ${isOverdue ? '#DC2626' : src.border}`,
+                  bgcolor: isOverdue ? '#FEE2E2' : src.rowBg,
                   cursor: 'pointer',
                   transition: 'all 0.2s',
                   '&:hover': {
-                    bgcolor: sourceMeta(item.requested_by_role).rowHover,
+                    bgcolor: isOverdue ? '#FECACA' : src.rowHover,
                     transform: 'translateY(-2px)',
                     boxShadow: 2,
                   },
@@ -868,9 +870,10 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                   const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
                   const timerStatus = getTimerStatus(remaining);
                   const src = sourceMeta(item.requested_by_role);
-                  
+                  const isOverdue = planned && timerStatus === 'critical';
+
                   const rowColor = planned ? {
-                    critical: { bg: '#FEF2F2', hover: '#FEE2E2' },
+                    critical: { bg: '#FEE2E2', hover: '#FECACA' },
                     warning: { bg: '#FFFBEB', hover: '#FEF3C7' },
                     normal: { bg: 'transparent', hover: 'action.hover' },
                   }[timerStatus] : { bg: 'transparent', hover: 'action.hover' };
@@ -882,9 +885,10 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                       onClick={() => openScan(item)}
                       sx={{
                         cursor: 'pointer',
-                        bgcolor: src.rowBg !== 'transparent' ? src.rowBg : rowColor.bg,
-                        '&:hover': { bgcolor: src.rowBg !== 'transparent' ? src.rowHover : rowColor.hover },
-                        borderLeft: `4px solid ${src.border}`,
+                        // Overdue (passed the 2h target) always shows red, even over a role tint.
+                        bgcolor: isOverdue ? rowColor.bg : (src.rowBg !== 'transparent' ? src.rowBg : rowColor.bg),
+                        '&:hover': { bgcolor: isOverdue ? rowColor.hover : (src.rowBg !== 'transparent' ? src.rowHover : rowColor.hover) },
+                        borderLeft: `4px solid ${isOverdue ? '#DC2626' : src.border}`,
                         '& td': { 
                           py: 1.5,
                           borderBottom: '1px solid',

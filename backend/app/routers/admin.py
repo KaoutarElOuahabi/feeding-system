@@ -7,7 +7,7 @@ Minimal for Stage A. The full admin UI (Stage D) and the procurement role
 from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -15,6 +15,7 @@ from app.core.database import get_db
 from app.core.dates import week_start
 from app.core.security import hash_password, require_role, verify_password
 from app.models.master_data import PartNumber, ProductionLine, WeeklyAdjustment
+from app.models.requests import Request
 from app.models.users import User, UserLine, UserStatus
 from app.schemas.admin import (
     AdminUserDeleteConfirm,
@@ -258,7 +259,8 @@ def get_user_lines(user_id: int, db: Session = Depends(get_db)) -> list[Producti
 def set_user_lines(
     user_id: int, payload: UserLinesUpdate, db: Session = Depends(get_db)
 ) -> list[ProductionLine]:
-    if db.get(User, user_id) is None:
+    user = db.get(User, user_id)
+    if user is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "User not found")
 
     line_ids = set(payload.line_ids)
@@ -279,6 +281,23 @@ def set_user_lines(
     db.execute(delete(UserLine).where(UserLine.user_id == user_id))
     for line_id in line_ids:
         db.add(UserLine(user_id=user_id, line_id=line_id))
+
+    # A preparer's requests/returns are only ever grouped by their zone at the
+    # moment they're created (production_line_id is a point-in-time snapshot).
+    # Re-assigning a preparer to a (single) zone here would otherwise silently
+    # orphan all of their past demand/returns from the shared history - so we
+    # move that history along with the assignment. Team leaders (who can hold
+    # several real production lines at once) are left untouched: their
+    # requests must stay attributed to whichever specific line they were
+    # actually for.
+    if user.role == "preparer" and len(line_ids) == 1:
+        zone_id = next(iter(line_ids))
+        db.execute(
+            update(Request)
+            .where(Request.requested_by == user_id)
+            .values(production_line_id=zone_id)
+        )
+
     db.commit()
     return get_user_lines(user_id, db)
 
@@ -306,7 +325,7 @@ def create_production_line(
             db.refresh(existing)
         return existing
 
-    line = ProductionLine(name=name, is_active=payload.is_active)
+    line = ProductionLine(name=name, is_active=payload.is_active, is_zone=payload.is_zone)
     db.add(line)
     db.commit()
     db.refresh(line)

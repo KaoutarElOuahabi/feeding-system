@@ -7,6 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 
 from app.core.dates import week_start
 from app.models.master_data import DailyPlan
+from app.models.requests import RequestLine
 from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
 from sqlalchemy import select
@@ -456,6 +457,38 @@ def test_create_return_accepts_vda_hu_object(client, seed_users, catalog):
     assert r.status_code == 201, r.text
     assert r.json()["is_return"] is True
     assert "VDA HU: VDA-HU-001" in (r.json()["note"] or "")
+
+
+def test_confirm_return_sets_qty_fed_to_returned_amount(client, seed_users, catalog):
+    """Feeding History should show the returned quantity as fed on the return's own
+    line (not 0) so a confirmed return doesn't look like nothing happened."""
+    line_id = _first_line_id(client, catalog)
+    scan = client.post("/warehouse/scan", json={"hu": "HU-A01"}, headers=_auth(client, "9001"))
+    assert scan.status_code == 200, scan.text
+
+    r = client.post(
+        f"/requests/{line_id}/return",
+        json={
+            "qty_to_return": 1,
+            "cause": "Machine downtime",
+            "vda_hu_object": "VDA-HU-001",
+        },
+        headers=_auth(client),
+    )
+    assert r.status_code == 201, r.text
+    return_line_id = r.json()["lines"][0]["id"]
+
+    confirm = client.post(
+        f"/warehouse/return-lines/{return_line_id}/confirm", headers=_auth(client, "9001")
+    )
+    assert confirm.status_code == 200, confirm.text
+
+    db = _TestingSession()
+    try:
+        line = db.get(RequestLine, return_line_id)
+        assert float(line.qty_fed) == 1.0
+    finally:
+        db.close()
 
 
 # --- auth / role / ownership on PATCH ---------------------------------------
