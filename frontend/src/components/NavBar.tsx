@@ -111,6 +111,34 @@ export function NavBar() {
   });
   const unplannedCount = unplannedQuery.data ?? 0;
 
+  const queueCountQuery = useQuery({
+    queryKey: ['warehouse-open-queue-count'],
+    enabled: user?.role === 'logistics',
+    refetchInterval: UNPLANNED_REFRESH_MS,
+    refetchIntervalInBackground: true,
+    queryFn: async () => {
+      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/queue', {
+        params: { status: 'OPEN', planned: true },
+      });
+      return data.length;
+    },
+  });
+  const queueCount = queueCountQuery.data ?? 0;
+
+  const pendingReturnsQuery = useQuery({
+    queryKey: ['warehouse-pending-returns-count'],
+    enabled: user?.role === 'logistics',
+    refetchInterval: UNPLANNED_REFRESH_MS,
+    refetchIntervalInBackground: true,
+    queryFn: async () => {
+      const { data } = await apiClient.get<WarehouseQueueItem[]>('/warehouse/returns', {
+        params: { status: 'PENDING' },
+      });
+      return data.length;
+    },
+  });
+  const pendingReturnsCount = pendingReturnsQuery.data ?? 0;
+
   // Procurement/admin: count of unplanned requests waiting approval.
   const pendingApprovalsQuery = useQuery({
     queryKey: ['pending-approvals-count'],
@@ -161,6 +189,23 @@ export function NavBar() {
         : user?.role === 'team_leader' || user?.role === 'preparer'
             ? 'request interactions updated today'
           : 'updates available';
+
+  function navLabel(item: { label: string; path: string }): string {
+    const role = user?.role;
+    if (role === 'logistics' && item.path === '/app/board' && queueCount > 0) {
+      return `${item.label} (${queueCount})`;
+    }
+    if (role === 'logistics' && item.path === '/app/warehouse-returns' && pendingReturnsCount > 0) {
+      return `${item.label} (${pendingReturnsCount})`;
+    }
+    if (role === 'logistics' && item.path === '/app/unplanned' && unplannedCount > 0) {
+      return `${item.label} (${unplannedCount})`;
+    }
+    if ((role === 'procurement' || role === 'admin') && item.path === '/app/unplanned-approvals' && pendingApprovalsCount > 0) {
+      return `${item.label} (${pendingApprovalsCount})`;
+    }
+    return item.label;
+  }
 
   useEffect(() => {
     const baseTitle = 'Feeding System';
@@ -265,14 +310,7 @@ export function NavBar() {
                     onClick={() => go(item.path)}
                   >
                     <ListItemText
-                      primary={
-                        (
-                          (item.path === '/app/unplanned' && user.role === 'logistics' && unplannedCount > 0) ||
-                          (item.path === '/app/unplanned-approvals' && (user.role === 'procurement' || user.role === 'admin') && pendingApprovalsCount > 0)
-                        )
-                          ? `${item.label} (${item.path === '/app/unplanned' ? unplannedCount : pendingApprovalsCount})`
-                          : item.label
-                      }
+                      primary={navLabel(item)}
                     />
                   </ListItemButton>
                 ))}
@@ -327,14 +365,7 @@ export function NavBar() {
                 <Tab
                   key={item.path}
                   value={item.path}
-                  label={
-                    (
-                      (item.path === '/app/unplanned' && user.role === 'logistics' && unplannedCount > 0) ||
-                      (item.path === '/app/unplanned-approvals' && (user.role === 'procurement' || user.role === 'admin') && pendingApprovalsCount > 0)
-                    )
-                      ? `${item.label} (${item.path === '/app/unplanned' ? unplannedCount : pendingApprovalsCount})`
-                      : item.label
-                  }
+                  label={navLabel(item)}
                 />
               ))}
             </Tabs>
