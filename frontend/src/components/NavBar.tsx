@@ -68,6 +68,8 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
   planner: [],
   manager: [],
   admin: [
+    { label: 'Dashboard', path: '/app/admin/dashboard' },
+    { label: 'Monitor', path: '/app/admin/monitor' },
     { label: 'Users', path: '/app/admin/users' },
   ],
 };

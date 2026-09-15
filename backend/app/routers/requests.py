@@ -21,6 +21,7 @@ from app.services import requests as request_service
 require_team_leader = require_role("team_leader")
 require_requester = require_role("team_leader", "preparer")
 require_preparer = require_role("preparer")
+require_admin = require_role("admin")
 
 router = APIRouter(tags=["requests"])
 
@@ -41,6 +42,16 @@ def list_my_requests(
     db: Session = Depends(get_db),
 ) -> list[RequestRead]:
     return request_service.get_user_requests(db, current_user, status)
+
+
+@router.get("/requests/all", response_model=list[RequestRead])
+def list_all_requests(
+    status: RequestLineStatus | None = None,
+    current_user: User = Depends(require_admin),
+    db: Session = Depends(get_db),
+) -> list[RequestRead]:
+    del current_user
+    return request_service.get_all_requests(db, status)
 
 
 @router.get("/requests/preparation-shared", response_model=list[RequestRead])

@@ -823,7 +823,7 @@ def create_return_request(
     if not vda_hu:
         raise HTTPException(
             status.HTTP_422_UNPROCESSABLE_CONTENT,
-            "VDA HU object is required",
+            "HU is required",
         )
 
     return_note = f"Return: {cause} - VDA HU: {vda_hu}"
@@ -873,6 +873,32 @@ def get_user_requests(
         line.material_code
         for request in requests
         for line in request.lines
+    }
+    uom_map = _uom_by_material_code(db, material_codes)
+    for request in requests:
+        for line in request.lines:
+            setattr(line, "uom", uom_map.get(line.material_code))
+    return requests
+
+
+def get_all_requests(
+    db: Session, status_filter: RequestLineStatus | None = None
+) -> list[Request]:
+    """Return every request for admin read-only monitoring."""
+    stmt = (
+        select(Request)
+        .options(selectinload(Request.lines))
+        .order_by(Request.created_at.desc(), Request.id.desc())
+    )
+    if status_filter is not None:
+        stmt = stmt.where(Request.lines.any(RequestLine.status == status_filter))
+
+    requests = list(db.scalars(stmt).all())
+    if not requests:
+        return requests
+    _attach_requester_identity(db, requests)
+    material_codes = {
+        line.material_code for request in requests for line in request.lines
     }
     uom_map = _uom_by_material_code(db, material_codes)
     for request in requests:

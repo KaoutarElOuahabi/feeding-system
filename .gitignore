@@ -14,6 +14,7 @@ production_feeding_app_backup*.sql
 *_backup*.backup
 *.dump
 *.backup
+backups/
 
 # Generated report exports (real business/production data) — not source.
 exports/

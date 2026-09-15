@@ -37,6 +37,7 @@ require_logistics = require_role("logistics")
 # on the Unplanned tab (approve/reject). Feeding (scan/done) stays logistics.
 require_queue_read = require_role("logistics", "procurement", "admin")
 require_procurement_or_admin = require_role("procurement", "admin")
+require_logistics_or_admin = require_role("logistics", "admin")
 
 router = APIRouter(prefix="/warehouse", tags=["warehouse"])
 
@@ -71,7 +72,7 @@ def get_material_kpi(
 @router.get("/returns", response_model=list[WarehouseQueueItem])
 def get_return_lines(
     status: str = "PENDING",  # PENDING | HISTORY | ALL
-    current_user: User = Depends(require_logistics),
+    current_user: User = Depends(require_logistics_or_admin),
     db: Session = Depends(get_db),
 ) -> list[WarehouseQueueItem]:
     return warehouse_service.get_return_lines(db, status)
@@ -94,7 +95,7 @@ def get_history(
     result: str | None = None,  # "ON_TIME" | "LATE" | "NO_STOCK" to filter
     min_time_taken_hours: float | None = None,
     max_time_taken_hours: float | None = None,
-    current_user: User = Depends(require_logistics),
+    current_user: User = Depends(require_logistics_or_admin),
     db: Session = Depends(get_db),
 ) -> list[HistoryItem]:
     """Read-only feeding history for a day: who requested, who fed, when, on-time."""
@@ -181,7 +182,7 @@ def get_feed_history(
     day: date | None = None,
     line_id: int | None = None,
     material: str | None = None,
-    current_user: User = Depends(require_logistics),
+    current_user: User = Depends(require_logistics_or_admin),
     db: Session = Depends(get_db),
 ) -> list[FeedHistoryRow]:
     """Permanent frozen feed record (written on Mark done), newest first.

@@ -1135,12 +1135,12 @@ export function ProductionRequests() {
               </Select>
             </FormControl>
             <TextField
-              label="VDA HU object"
+              label="HU"
               value={returnVdaHuObject}
               onChange={(e) => setReturnVdaHuObject(e.target.value)}
               required
               error={returnVdaHuInvalid}
-              helperText={returnVdaHuInvalid ? 'VDA HU object is required.' : ' '}
+              helperText={returnVdaHuInvalid ? 'HU is required.' : ' '}
               disabled={returnMutation.isPending}
             />
             <TextField

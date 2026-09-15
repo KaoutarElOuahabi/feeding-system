@@ -201,6 +201,7 @@ export function PreparationReturnHistory() {
       if (req.is_return) {
         const parsed = parseReturnNote(req.note);
         const source = req.source_request_line_id != null ? bySourceLine.get(req.source_request_line_id) : undefined;
+        const materialCode = line.material_code?.trim() || source?.materialCode || 'Unknown material';
         const displayQty = line.status === 'CANCELLED' ? 0 : line.quantity;
         out.push({
           id: req.id,
@@ -211,7 +212,7 @@ export function PreparationReturnHistory() {
           requestedByName,
           requestedByPersonnelId,
           lineName: lineNameById.get(req.production_line_id) ?? `Line ${req.production_line_id}`,
-          materialCode: source?.materialCode ?? line.material_code,
+          materialCode,
           uom: source?.uom ?? line.uom,
           quantity: line.quantity,
           displayQty,
@@ -264,7 +265,7 @@ export function PreparationReturnHistory() {
       if (materialTerm && !row.materialCode.toLowerCase().includes(materialTerm)) return false;
 
       if (userTerm) {
-        const requestedBy = `${row.requestedByName} ${row.requestedByPersonnelId}`.toLowerCase();
+        const requestedBy = row.requestedByName.toLowerCase();
         if (!requestedBy.includes(userTerm)) return false;
       }
 
@@ -307,7 +308,7 @@ export function PreparationReturnHistory() {
             </Typography>
             <AvatarGroup max={8} sx={{ '& .MuiAvatar-root': { width: 34, height: 34, fontSize: 13, fontWeight: 700 } }}>
               {sharedUsers.map((u) => (
-                <Tooltip key={u.id} title={`${u.name} (ID ${u.personnelId})`}>
+                <Tooltip key={u.id} title={u.name}>
                   <Avatar sx={{ bgcolor: avatarColor(u.id) }}>{initials(u.name)}</Avatar>
                 </Tooltip>
               ))}
@@ -337,7 +338,7 @@ export function PreparationReturnHistory() {
           <TextField
             size="small"
             label="Requested by"
-            placeholder="Name or personnel ID"
+            placeholder="Name"
             value={requestedBySearch}
             onChange={(e) => setRequestedBySearch(e.target.value)}
             sx={{ width: { xs: '100%', md: 260 } }}
@@ -346,7 +347,7 @@ export function PreparationReturnHistory() {
             size="small"
             fullWidth
             label="Search"
-            placeholder="Line, cause, VDA HU, details"
+            placeholder="Line, cause, HU, details"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
           />
@@ -389,7 +390,7 @@ export function PreparationReturnHistory() {
                   <TableCell sx={TABLE_HEAD_CELL_SX}>Qty</TableCell>
                   <TableCell sx={TABLE_HEAD_CELL_SX}>Status</TableCell>
                   <TableCell sx={TABLE_HEAD_CELL_SX}>Why / Note</TableCell>
-                  <TableCell sx={TABLE_HEAD_CELL_SX}>VDA HU</TableCell>
+                  <TableCell sx={TABLE_HEAD_CELL_SX}>HU</TableCell>
                   <TableCell sx={TABLE_HEAD_CELL_SX}>Requested On</TableCell>
                   <TableCell sx={TABLE_HEAD_CELL_SX}>Warehouse Action On</TableCell>
                   <TableCell sx={TABLE_HEAD_CELL_SX}>Details</TableCell>
@@ -420,9 +421,6 @@ export function PreparationReturnHistory() {
                       </TableCell>
                       <TableCell>
                         <Typography variant="body2">{row.requestedByName}</Typography>
-                        <Typography variant="caption" color="text.secondary">
-                          {row.requestedByPersonnelId}
-                        </Typography>
                       </TableCell>
                       <TableCell>{row.materialCode}</TableCell>
                       <TableCell>{formatQty(row.displayQty, row.uom)}</TableCell>

@@ -3,6 +3,8 @@ import { Navigate, Route, Routes } from 'react-router-dom';
 import { AppLayout } from './components/AppLayout';
 import { ProtectedRoute } from './auth/ProtectedRoute';
 import { AdminUsers } from './pages/AdminUsers';
+import { AdminDashboard } from './pages/AdminDashboard';
+import { AdminMonitor } from './pages/AdminMonitor';
 import { ChangePassword } from './pages/ChangePassword';
 import { ComingRequests } from './pages/ComingRequests';
 import { ControlList } from './pages/ControlList';
@@ -149,6 +151,14 @@ export default function App() {
               <StockHistory />
             </ProtectedRoute>
           }
+        />
+        <Route
+          path="/app/admin/monitor"
+          element={<ProtectedRoute allowedRoles={['admin']}><AdminMonitor /></ProtectedRoute>}
+        />
+        <Route
+          path="/app/admin/dashboard"
+          element={<ProtectedRoute allowedRoles={['admin']}><AdminDashboard /></ProtectedRoute>}
         />
         <Route
           path="/app/admin/users"

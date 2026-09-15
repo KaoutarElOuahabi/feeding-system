@@ -4,20 +4,24 @@ Minimal for Stage A. The full admin UI (Stage D) and the procurement role
 (Stage C) build on these. All routes require the admin role for now.
 """
 
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime, time, timedelta
 
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import case, delete, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.database import get_db
 from app.core.dates import week_start
 from app.core.security import hash_password, require_role, verify_password
-from app.models.master_data import PartNumber, ProductionLine, WeeklyAdjustment
-from app.models.requests import Request
+from app.models.feed_history import FeedHistory
+from app.models.master_data import DailyPlan, PartNumber, ProductionLine, WeeklyAdjustment
+from app.models.requests import Request, RequestLine, RequestLineStatus, Scan
 from app.models.users import User, UserLine, UserStatus
 from app.schemas.admin import (
+    AdminDashboard,
+    AdminDashboardFeed,
+    AdminDashboardUserStat,
     AdminUserDeleteConfirm,
     AdminPasswordReset,
     AdminUserCreate,
@@ -35,6 +39,99 @@ require_admin = require_role("admin")
 
 router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
 ONLINE_WINDOW = timedelta(minutes=2)
+
+
+@router.get("/dashboard", response_model=AdminDashboard)
+def dashboard(db: Session = Depends(get_db)) -> AdminDashboard:
+    """Return a compact proof-of-operation snapshot for plant management."""
+    now = datetime.now(UTC).replace(tzinfo=None)
+    today = now.date()
+    start = datetime.combine(today, time.min)
+    end = start + timedelta(days=1)
+
+    planned_quantity, planned_rows = db.execute(
+        select(
+            func.coalesce(func.sum(DailyPlan.qty_needed_today), 0),
+            func.count(DailyPlan.id),
+        ).where(DailyPlan.plan_date == today)
+    ).one()
+    fed_quantity = db.scalar(
+        select(func.coalesce(func.sum(Scan.qty_scanned), 0)).where(
+            Scan.voided.is_(False), Scan.scanned_at >= start, Scan.scanned_at < end
+        )
+    ) or 0
+    status_counts = dict(
+        db.execute(
+            select(RequestLine.status, func.count(RequestLine.id))
+            .join(Request, Request.id == RequestLine.request_id)
+            .where(Request.is_return.is_(False))
+            .where(
+                Request.is_planned.is_(True)
+                | (Request.unplanned_status == "APPROVED")
+            )
+            .group_by(RequestLine.status)
+        ).all()
+    )
+    completed_today = db.scalar(
+        select(func.count(RequestLine.id))
+        .join(Request, Request.id == RequestLine.request_id)
+        .where(
+            Request.is_return.is_(False),
+            RequestLine.status == RequestLineStatus.DONE,
+            RequestLine.prepared_at >= start,
+            RequestLine.prepared_at < end,
+            Request.is_planned.is_(True) | (Request.unplanned_status == "APPROVED"),
+        )
+    ) or 0
+    user_rows = db.execute(
+        select(
+            User.role,
+            func.count(User.id),
+            func.sum(case((User.is_active.is_(True), 1), else_=0)),
+            func.sum(case((User.last_seen_at >= now - ONLINE_WINDOW, 1), else_=0)),
+        ).group_by(User.role).order_by(User.role)
+    ).all()
+    latest_rows = db.scalars(
+        select(FeedHistory).order_by(FeedHistory.fed_at.desc()).limit(8)
+    ).all()
+    planned = float(planned_quantity or 0)
+    fed = float(fed_quantity or 0)
+    return AdminDashboard(
+        as_of=now,
+        day=today,
+        planned_quantity=planned,
+        fed_quantity=fed,
+        progress_percent=round(min((fed / planned) * 100, 100) if planned else 0, 1),
+        planned_rows=int(planned_rows or 0),
+        active_request_lines=sum(
+            status_counts.get(status, 0)
+            for status in (RequestLineStatus.SENT, RequestLineStatus.IN_PROGRESS)
+        ),
+        completed_request_lines=status_counts.get(RequestLineStatus.DONE, 0),
+        completed_today=int(completed_today),
+        no_stock_request_lines=status_counts.get(RequestLineStatus.NO_STOCK, 0),
+        user_stats=[
+            AdminDashboardUserStat(
+                role=role,
+                total=int(total),
+                active=int(active or 0),
+                online=int(online or 0),
+            )
+            for role, total, active, online in user_rows
+        ],
+        latest_feeds=[
+            AdminDashboardFeed(
+                material_code=row.material_code,
+                material_desc=row.material_desc,
+                quantity=float(row.qty),
+                uom=row.uom,
+                production_line=row.production_line,
+                fed_by_name=row.fed_by_name,
+                fed_at=row.fed_at,
+            )
+            for row in latest_rows
+        ],
+    )
 
 
 # --- user management --------------------------------------------------------

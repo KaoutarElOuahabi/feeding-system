@@ -41,7 +41,7 @@ export function homePathForRole(role: Role): string {
     case 'procurement':
       return '/app/unplanned-approvals';
     case 'admin':
-      return '/app/admin/users';
+      return '/app/admin/dashboard';
     default:
       // planner / manager have no dedicated screens in V1.
       return '/';

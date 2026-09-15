@@ -1,6 +1,6 @@
-"""Admin schemas: user management, line assignment, weekly freeze/release."""
+"""Admin schemas: dashboard, user management, line assignment, weekly freeze/release."""
 
-from datetime import datetime
+from datetime import date, datetime
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -63,6 +63,38 @@ class AdminUserRead(BaseModel):
     online: bool = False
     active_seconds: int | None = None
     lines: list[ProductionLineRead] = Field(default_factory=list)
+
+
+class AdminDashboardUserStat(BaseModel):
+    role: str
+    total: int
+    active: int
+    online: int
+
+
+class AdminDashboardFeed(BaseModel):
+    material_code: str
+    material_desc: str | None
+    quantity: float
+    uom: str | None
+    production_line: str | None
+    fed_by_name: str | None
+    fed_at: datetime
+
+
+class AdminDashboard(BaseModel):
+    as_of: datetime
+    day: date
+    planned_quantity: float
+    fed_quantity: float
+    progress_percent: float
+    planned_rows: int
+    active_request_lines: int
+    completed_request_lines: int
+    completed_today: int
+    no_stock_request_lines: int
+    user_stats: list[AdminDashboardUserStat]
+    latest_feeds: list[AdminDashboardFeed]
 
 
 class AdminPasswordReset(BaseModel):
