@@ -101,7 +101,7 @@ export function AdminDashboard() {
       <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', lg: 'minmax(0, 2fr) minmax(280px, 1fr)' }, gap: 2, mt: 2 }}>
         <Paper sx={{ p: 2 }}>
           <Typography variant="h2" gutterBottom>Latest feed activity</Typography>
-          <TableContainer><Table size="small"><TableHead><TableRow><TableCell>Material</TableCell><TableCell>Line</TableCell><TableCell>Quantity</TableCell><TableCell>Fed by</TableCell><TableCell>When</TableCell></TableRow></TableHead><TableBody>
+          <TableContainer sx={{ overflowX: 'auto' }}><Table size="small" sx={{ minWidth: 620 }}><TableHead><TableRow><TableCell>Material</TableCell><TableCell>Line</TableCell><TableCell>Quantity</TableCell><TableCell>Fed by</TableCell><TableCell>When</TableCell></TableRow></TableHead><TableBody>
             {data.latest_feeds.map((feed) => <TableRow key={`${feed.fed_at}-${feed.material_code}-${feed.quantity}`}><TableCell><strong>{feed.material_code}</strong><br /><Typography variant="body2">{feed.material_desc ?? 'No description'}</Typography></TableCell><TableCell>{feed.production_line ?? '—'}</TableCell><TableCell>{feed.quantity.toLocaleString()} {feed.uom ?? ''}</TableCell><TableCell>{feed.fed_by_name ?? '—'}</TableCell><TableCell>{timeAgo(feed.fed_at)}</TableCell></TableRow>)}
             {!data.latest_feeds.length && <TableRow><TableCell colSpan={5}>No completed feed activity yet.</TableCell></TableRow>}
           </TableBody></Table></TableContainer>

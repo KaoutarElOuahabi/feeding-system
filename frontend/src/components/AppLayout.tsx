@@ -42,7 +42,15 @@ export function AppLayout() {
   return (
     <Box sx={{ minHeight: '100vh', bgcolor: 'background.default' }}>
       <NavBar />
-      <Container maxWidth="lg" sx={{ py: { xs: 2, sm: 3 }, px: { xs: 2, sm: 3 } }}>
+      <Container
+        maxWidth="lg"
+        sx={{
+          py: { xs: 2, sm: 3 },
+          px: { xs: 2, sm: 3 },
+          minWidth: 0,
+          overflowX: 'hidden',
+        }}
+      >
         <Outlet />
       </Container>
     </Box>
