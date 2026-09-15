@@ -105,7 +105,10 @@ def create_app() -> FastAPI:
 
         @app.get("/", include_in_schema=False)
         def serve_spa() -> FileResponse:
-            return FileResponse(index_html)
+            return FileResponse(
+                index_html,
+                headers={"Cache-Control": "no-cache, must-revalidate"},
+            )
 
         # Catch-all, registered LAST (after every API router) so it only sees paths
         # nothing else matched. A browser refresh on a client-side route like
@@ -129,7 +132,10 @@ def create_app() -> FastAPI:
                 or path in {"health", "setup"}
             ):
                 raise HTTPException(status.HTTP_404_NOT_FOUND, "Not Found")
-            return FileResponse(index_html)
+            return FileResponse(
+                index_html,
+                headers={"Cache-Control": "no-cache, must-revalidate"},
+            )
 
     return app
 
