@@ -406,6 +406,40 @@ def test_scan_blocks_when_already_fully_fed(client, seed_users, catalog):
     assert "already fully fed" in again.json()["detail"]
 
 
+def test_scan_skips_older_open_line_that_is_already_fully_fed(client, seed_users, catalog):
+    """A complete stale line must not block a newer request for the same material."""
+    first = _create_request_as_tl(client, catalog, ["M1"], qty=2)
+    second_response = client.post(
+        "/requests",
+        json={
+            "production_line_id": catalog["line_active_id"],
+            "part_number_id": catalog["part_number_id"],
+            "lines": [{"material_code": "M1", "quantity": 4}],
+        },
+        headers=_auth(client, "5260"),
+    )
+    assert second_response.status_code == 201, second_response.text
+    second = second_response.json()
+    headers = _auth(client, "9001")
+
+    completed = client.post(
+        "/warehouse/scan",
+        json={"hu": "HU-A01", "qty": 2},
+        headers=headers,
+    )
+    assert completed.status_code == 200, completed.text
+    assert completed.json()["request_line_id"] == first["lines"][0]["id"]
+
+    next_scan = client.post(
+        "/warehouse/scan",
+        json={"hu": "HU-A01", "qty": 1},
+        headers=headers,
+    )
+    assert next_scan.status_code == 200, next_scan.text
+    assert next_scan.json()["request_line_id"] == second["lines"][0]["id"]
+    assert next_scan.json()["qty_fed"] == 1.0
+
+
 def test_manual_box_feeds_untracked_stock_capped(client, seed_users, catalog):
     """Manual HU add (box not in stock) feeds a line, capped to the remaining need.
 

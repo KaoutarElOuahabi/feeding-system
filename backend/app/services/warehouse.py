@@ -550,6 +550,12 @@ def scan_hu(
         .where(
             RequestLine.material_code == material_code,
             RequestLine.status.in_(_OPEN_STATUSES),
+            RequestLine.qty_fed < RequestLine.quantity,
+            Request.is_return.is_(False),
+            ~(
+                (Request.is_planned.is_(False))
+                & (Request.unplanned_status != "APPROVED")
+            ),
         )
         .order_by(Request.created_at, RequestLine.id)
         .limit(1)
@@ -560,10 +566,28 @@ def scan_hu(
         target_stmt = target_stmt.where(Request.part_number_id == part_number_id)
     target_id = db.scalar(target_stmt)
     if target_id is None:
-        raise HTTPException(
-            status.HTTP_404_NOT_FOUND,
-            f"No open request line for material {material_code}",
+        completed_stmt = (
+            select(RequestLine.id)
+            .join(Request, Request.id == RequestLine.request_id)
+            .where(
+                RequestLine.material_code == material_code,
+                RequestLine.status.in_(_OPEN_STATUSES),
+                RequestLine.qty_fed >= RequestLine.quantity,
+                Request.is_return.is_(False),
+                ~(
+                    (Request.is_planned.is_(False))
+                    & (Request.unplanned_status != "APPROVED")
+                ),
+            )
+            .order_by(Request.created_at, RequestLine.id)
+            .limit(1)
         )
+        target_id = db.scalar(completed_stmt)
+        if target_id is None:
+            raise HTTPException(
+                status.HTTP_404_NOT_FOUND,
+                f"No open request line for material {material_code}",
+            )
 
     # Over-feed guard (V1 Step 2): never feed more than this line still needs,
     # unless the operator explicitly opts in via ``allow_over_feed`` (MOQ override).
