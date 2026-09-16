@@ -33,8 +33,10 @@ from app.schemas.imports import (
 )
 from app.services import imports as imports_service
 
-# Procurement owns import/update operations; admin keeps fallback access.
+# Procurement/admin keep full import access. Logistics may update the live LT10
+# snapshot and read the same audit history, but cannot alter plans or materials.
 require_import = require_role("procurement", "admin")
+require_stock_import = require_role("procurement", "admin", "logistics")
 
 router = APIRouter(prefix="/imports", tags=["imports"])
 
@@ -127,7 +129,7 @@ def plan_import_status(
 @router.post("/lt10", response_model=ImportResult)
 def upload_lt10(
     file: UploadFile = File(...),
-    current_user: User = Depends(require_import),
+    current_user: User = Depends(require_stock_import),
     db: Session = Depends(get_db),
 ) -> ImportResult:
     """Upload the LT10 stock export — replaces the current stock snapshot."""
@@ -162,7 +164,7 @@ def upload_materials(
 
 @router.get("/history", response_model=list[ImportLogRead])
 def get_import_history(
-    current_user: User = Depends(require_import),
+    current_user: User = Depends(require_stock_import),
     db: Session = Depends(get_db),
 ) -> list[ImportLogRead]:
     """Recent plan + LT10 import attempts: file, when, by whom, OK/FAILED."""

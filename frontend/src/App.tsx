@@ -139,7 +139,7 @@ export default function App() {
         <Route
           path="/app/import"
           element={
-            <ProtectedRoute allowedRoles={['procurement', 'admin']}>
+            <ProtectedRoute allowedRoles={['procurement', 'admin', 'logistics']}>
               <ImportPage />
             </ProtectedRoute>
           }

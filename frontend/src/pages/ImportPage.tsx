@@ -42,6 +42,7 @@ import ArrowForwardIcon from '@mui/icons-material/ArrowForward';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
+import { useAuth } from '../auth/AuthContext';
 import { useDebounce } from '../lib/useDebounce';
 import type {
   BomMaterial,
@@ -358,7 +359,66 @@ function UploadCard({
   );
 }
 
-export function ImportPage() {
+function WarehouseStockImportPage() {
+  const historyQuery = useQuery({
+    queryKey: ['import-history'],
+    queryFn: async () => {
+      const { data } = await apiClient.get<ImportLogRow[]>('/imports/history');
+      return data;
+    },
+  });
+  const rows = historyQuery.data ?? [];
+
+  return (
+    <Stack spacing={3}>
+      <Box>
+        <Typography variant="h5" gutterBottom>Update LT10 stock</Typography>
+        <Typography color="text.secondary">
+          Upload the latest SAP LT10 export when a box cannot be found. This replaces the live stock snapshot for everyone.
+        </Typography>
+      </Box>
+      <UploadCard
+        endpoint="/imports/lt10"
+        type="lt10"
+        title="Upload LT10 stock"
+        description="Replaces the current stock snapshot used for HU scanning."
+        icon={<Inventory2Icon color="primary" sx={{ fontSize: 36 }} />}
+      />
+      <Box>
+        <Typography variant="h6" gutterBottom>LT10 upload history</Typography>
+        {historyQuery.isError && (
+          <Alert severity="error">{apiErrorMessage(historyQuery.error, 'Failed to load LT10 history.')}</Alert>
+        )}
+        <Paper>
+          {historyQuery.isLoading ? <Box sx={{ display: 'flex', justifyContent: 'center', py: 6 }}><CircularProgress /></Box> : (
+            <TableContainer>
+              <Table size="small">
+                <TableHead><TableRow>
+                  <TableCell>When</TableCell><TableCell>File</TableCell><TableCell>By</TableCell>
+                  <TableCell align="right">Rows</TableCell><TableCell>Status</TableCell><TableCell>Detail</TableCell>
+                </TableRow></TableHead>
+                <TableBody>
+                  {rows.filter((row) => row.import_type === 'lt10').map((row) => (
+                    <TableRow key={row.id} hover>
+                      <TableCell>{formatTimestamp(row.imported_at)}</TableCell>
+                      <TableCell>{row.source_file ?? '-'}</TableCell>
+                      <TableCell>{row.imported_by_name ?? '-'}</TableCell>
+                      <TableCell align="right">{row.rows_loaded ?? '-'}</TableCell>
+                      <TableCell>{row.status ?? '-'}</TableCell>
+                      <TableCell>{row.message ?? '-'}</TableCell>
+                    </TableRow>
+                  ))}
+                </TableBody>
+              </Table>
+            </TableContainer>
+          )}
+        </Paper>
+      </Box>
+    </Stack>
+  );
+}
+
+function FullImportPage() {
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('sm'));
   const queryClient = useQueryClient();
@@ -1337,4 +1397,9 @@ export function ImportPage() {
       </Dialog>
     </Stack>
   );
+}
+
+export function ImportPage() {
+  const { user } = useAuth();
+  return user?.role === 'logistics' ? <WarehouseStockImportPage /> : <FullImportPage />;
 }

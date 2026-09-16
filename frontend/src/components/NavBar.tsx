@@ -57,6 +57,7 @@ const NAV_ITEMS: Record<Role, { label: string; path: string }[]> = {
     { label: 'Needs Approval', path: '/app/unplanned' },
     { label: 'Feed', path: '/app/warehouse' },
     { label: 'Feed History', path: '/app/history' },
+    { label: 'Update LT10', path: '/app/import' },
   ],
   procurement: [
     { label: 'Unplanned Approvals', path: '/app/unplanned-approvals' },

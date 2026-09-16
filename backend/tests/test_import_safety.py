@@ -179,6 +179,18 @@ def test_lt10_reimport_updates_only_stock_and_never_touches_feed_history(
         assert _snapshot(model) == rows, f"{model.__name__} was modified by LT10 import"
 
 
+def test_logistics_user_can_upload_lt10_and_read_shared_history(client, seed_users, tmp_path):
+    path = tmp_path / "lt10-logistics.xlsx"
+    _make_lt10_file(path, material="0001", qty=12)
+
+    upload = _upload(client, "/imports/lt10", path, "9001")
+    assert upload.status_code == 200, upload.text
+
+    history = client.get("/imports/history", headers=_auth(client, "9001"))
+    assert history.status_code == 200, history.text
+    assert any(row["source_file"] == path.name and row["import_type"] == "lt10" for row in history.json())
+
+
 # ===========================================================================
 # Rule 2: a mid-week plan re-import only rewrites TODAY/FUTURE — never past days.
 # ===========================================================================
