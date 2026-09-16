@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useQuery } from '@tanstack/react-query';
 import {
   Alert,
   Badge,
@@ -34,7 +34,6 @@ import type { SelectChangeEvent } from '@mui/material';
 import {
   Search as SearchIcon,
   Timer as TimerIcon,
-  CheckCircle as CheckCircleIcon,
   Warning as WarningIcon,
   Error as ErrorIcon,
   LocalShipping as LocalShippingIcon,
@@ -346,7 +345,6 @@ interface ComingRequestsProps {
 
 export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const navigate = useNavigate();
-  const queryClient = useQueryClient();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
 
@@ -410,17 +408,6 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
   const lateCount = planned ? rows.filter(({ deadline }) => deadline - now <= 0).length : 0;
   const prepCount = rows.filter(({ item }) => item.requested_by_role === 'preparer').length;
   const tlCount = rows.filter(({ item }) => item.requested_by_role === 'team_leader').length;
-
-  const markDoneMutation = useMutation({
-    mutationFn: async (requestLineId: number) => {
-      const { data } = await apiClient.patch(`/warehouse/request-lines/${requestLineId}/done`);
-      return data;
-    },
-    onSuccess: () => {
-      queryClient.invalidateQueries({ queryKey: ['coming-requests'] });
-      queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
-    },
-  });
 
   function handleLineChange(event: SelectChangeEvent<number>) {
     const value = event.target.value;
@@ -715,7 +702,6 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
         <Stack spacing={2}>
           {rows.map(({ item, deadline }) => {
             const remaining = deadline - now;
-            const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
             const isOverdue = planned && getTimerStatus(remaining) === 'critical';
             const src = sourceMeta(item.requested_by_role);
 
@@ -802,21 +788,6 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                     <Typography variant="caption" color="text.secondary">
                       {item.requested_by_name} (ID {item.requested_by_personnel_id})
                     </Typography>
-                    {canMarkDone && (
-                      <Button
-                        size="small"
-                        variant="contained"
-                        color="success"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          markDoneMutation.mutate(item.request_line_id);
-                        }}
-                        disabled={markDoneMutation.isPending && markDoneMutation.variables === item.request_line_id}
-                        startIcon={<CheckCircleIcon />}
-                      >
-                        Done
-                      </Button>
-                    )}
                   </Box>
                 </Stack>
               </Paper>
@@ -861,13 +832,11 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                   <TableCell sx={{ width: '10%' }}>Status</TableCell>
                   <TableCell sx={{ width: '11%' }}>Requester</TableCell>
                   <TableCell sx={{ width: '8%' }}>Requested At</TableCell>
-                  <TableCell sx={{ width: '9%', textAlign: 'right' }}>Action</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
                 {rows.map(({ item, deadline }) => {
                   const remaining = deadline - now;
-                  const canMarkDone = item.status === 'SENT' || item.status === 'IN_PROGRESS';
                   const timerStatus = getTimerStatus(remaining);
                   const src = sourceMeta(item.requested_by_role);
                   const isOverdue = planned && timerStatus === 'critical';
@@ -953,32 +922,6 @@ export function ComingRequests({ planned = true }: ComingRequestsProps) {
                         <Typography variant="body2" color="text.secondary">
                           {formatClock(item.requested_at)}
                         </Typography>
-                      </TableCell>
-                      <TableCell align="right">
-                        {canMarkDone ? (
-                          <Button
-                            size="small"
-                            variant="contained"
-                            color="success"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              markDoneMutation.mutate(item.request_line_id);
-                            }}
-                            disabled={markDoneMutation.isPending && markDoneMutation.variables === item.request_line_id}
-                            startIcon={<CheckCircleIcon />}
-                            sx={{
-                              borderRadius: 2,
-                              textTransform: 'none',
-                              fontWeight: 600,
-                            }}
-                          >
-                            Done
-                          </Button>
-                        ) : (
-                          <Typography variant="caption" color="text.secondary">
-                            {item.status === 'DONE' ? '✓ Completed' : '—'}
-                          </Typography>
-                        )}
                       </TableCell>
                     </TableRow>
                   );

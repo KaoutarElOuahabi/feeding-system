@@ -38,6 +38,7 @@ import EditIcon from '@mui/icons-material/Edit';
 import DeleteOutlineIcon from '@mui/icons-material/DeleteOutline';
 import CheckIcon from '@mui/icons-material/Check';
 import CloseIcon from '@mui/icons-material/Close';
+import ArrowBackIcon from '@mui/icons-material/ArrowBack';
 
 import { apiClient } from '../api/client';
 import { apiErrorMessage } from '../api/errors';
@@ -121,6 +122,7 @@ export function WarehousePrep() {
 
   // Which queue rows are expanded to show their scans.
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
+  const [activeRequestLineId, setActiveRequestLineId] = useState<number | null>(null);
 
   const [toast, setToast] = useState<{
     msg: string;
@@ -151,7 +153,10 @@ export function WarehousePrep() {
     }
     if (focusParam !== null) {
       const fid = Number(focusParam);
-      if (Number.isFinite(fid)) setExpanded(new Set([fid]));
+      if (Number.isFinite(fid)) {
+        setActiveRequestLineId(fid);
+        setExpanded(new Set([fid]));
+      }
     }
     // Run when the deep-link params change (e.g. clicking another board row).
   }, [searchParams]);
@@ -178,6 +183,8 @@ export function WarehousePrep() {
 
   // The backend already filters by the committed status; show what it returns.
   const rows = queueQuery.data ?? [];
+  const activeRow = rows.find((row) => row.request_line_id === activeRequestLineId) ?? null;
+  const visibleRows = activeRow ? [activeRow] : rows;
 
   function refreshQueue() {
     queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
@@ -232,13 +239,11 @@ export function WarehousePrep() {
       showScanOutcome(result);
       resetScanFields();
       refreshQueue();
+      setActiveRequestLineId(result.request_line_id);
       // Keep the fed line's scan list open so repeated scans (e.g. many HU boxes
       // for the same PN) build up a visible, live list until "Mark done".
-      setExpanded((prev) => {
-        if (prev.has(result.request_line_id)) return prev;
-        const next = new Set(prev);
-        next.add(result.request_line_id);
-        return next;
+      setExpanded(() => {
+        return new Set([result.request_line_id]);
       });
     },
     onError: (error) => {
@@ -333,7 +338,7 @@ export function WarehousePrep() {
     }
     // When a specific row is expanded (typically via Coming Requests deep-link),
     // include its PN so shared materials on the same line target the correct request line.
-    const focusedRow = rows.find((row) => expanded.has(row.request_line_id));
+    const focusedRow = rows.find((row) => row.request_line_id === activeRequestLineId);
     scanMutation.mutate({
       hu: box,
       qty: parsedQty,
@@ -347,6 +352,7 @@ export function WarehousePrep() {
     setCommittedStatus(status);
     setSubmitted(true);
     setExpanded(new Set());
+    setActiveRequestLineId(null);
     queryClient.invalidateQueries({ queryKey: ['warehouse-queue'] });
   }
 
@@ -369,12 +375,16 @@ export function WarehousePrep() {
   }
 
   function toggleExpanded(requestLineId: number) {
+    setActiveRequestLineId(requestLineId);
     setExpanded((prev) => {
-      const next = new Set(prev);
-      if (next.has(requestLineId)) next.delete(requestLineId);
-      else next.add(requestLineId);
-      return next;
+      return prev.has(requestLineId) ? new Set() : new Set([requestLineId]);
     });
+  }
+
+  function clearActiveRequest() {
+    setActiveRequestLineId(null);
+    setExpanded(new Set());
+    setTimeout(() => huRef.current?.focus(), 0);
   }
 
   function handleMarkNoStock(requestLineId: number) {
@@ -404,7 +414,7 @@ export function WarehousePrep() {
 
 
       {/* Filter row */}
-      <Paper sx={{ p: 3 }}>
+      {!activeRow && <Paper sx={{ p: 3 }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
           <FormControl sx={{ minWidth: 220 }} error={linesQuery.isError}>
             <InputLabel id="line-label">Production line</InputLabel>
@@ -461,15 +471,50 @@ export function WarehousePrep() {
             {apiErrorMessage(linesQuery.error, 'Failed to load production lines.')}
           </Alert>
         )}
-      </Paper>
+      </Paper>}
 
-      <Paper sx={{ p: 3 }}>
+      <Paper
+        sx={{
+          p: 3,
+          position: 'sticky',
+          top: { xs: 64, sm: 72 },
+          zIndex: 2,
+          bgcolor: 'background.paper',
+          boxShadow: 3,
+        }}
+      >
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 1, mb: 2 }}>
           <QrCodeScannerIcon color="primary" />
           <Typography variant="h2">
             Scan HU box
           </Typography>
         </Box>
+        {activeRow ? (
+          <Paper
+            variant="outlined"
+            sx={{ mb: 2, p: 1.5, position: 'sticky', top: 0, zIndex: 1, bgcolor: '#E0F2F1' }}
+          >
+            <Stack direction={{ xs: 'column', sm: 'row' }} spacing={1.5} alignItems={{ sm: 'center' }}>
+              <Box sx={{ flex: 1, minWidth: 0 }}>
+                <Typography variant="caption" color="text.secondary">ACTIVE REQUEST</Typography>
+                <Typography variant="body1" fontWeight={700} noWrap>
+                  {activeRow.material_code} · {activeRow.production_line} · {activeRow.requested_by_name}
+                </Typography>
+                <Typography variant="body2" color="text.secondary" noWrap>
+                  Requested {formatQty(activeRow.qty_requested, activeRow.uom)} · Fed {formatQty(activeRow.qty_fed, activeRow.uom)} · {formatTimestamp(activeRow.requested_at)}
+                </Typography>
+              </Box>
+              <Chip label={`${formatQty(Math.max(activeRow.qty_requested - activeRow.qty_fed, 0), activeRow.uom)} remaining`} color="primary" />
+              <Button size="small" startIcon={<ArrowBackIcon />} onClick={clearActiveRequest}>
+                All requests
+              </Button>
+            </Stack>
+          </Paper>
+        ) : (
+          <Alert severity="warning" sx={{ mb: 2, py: 0.5 }}>
+            Select a request row below before scanning when the same material appears more than once.
+          </Alert>
+        )}
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'flex-start' }}>
           <TextField
             label="Scan HU barcode"
@@ -534,7 +579,14 @@ export function WarehousePrep() {
             <Typography color="text.secondary">No request lines match this filter.</Typography>
           </Box>
         ) : (
-          <TableContainer sx={STICKY_TABLE_CONTAINER_SX}>
+          <TableContainer
+            key={activeRequestLineId ?? 'all-requests'}
+            sx={
+              activeRow
+                ? { overflow: 'visible' }
+                : STICKY_TABLE_CONTAINER_SX
+            }
+          >
             <Table stickyHeader>
               <TableHead>
                 <TableRow sx={{ bgcolor: '#CFD8DC' }}>
@@ -551,7 +603,7 @@ export function WarehousePrep() {
                 </TableRow>
               </TableHead>
               <TableBody>
-                {rows.map((item) => {
+                {visibleRows.map((item) => {
                   const chip = STATUS_CHIP[item.status];
                   const isOpen = expanded.has(item.request_line_id);
                   // Unplanned requests are feedable immediately in V1; the warehouse
@@ -565,14 +617,12 @@ export function WarehousePrep() {
                     <Fragment key={item.request_line_id}>
                       <TableRow
                         hover
-                        sx={
-                          isOpen
-                            ? {
-                                bgcolor: '#B2DFDB',
-                                '&:hover': { bgcolor: '#80CBC4' },
-                              }
-                            : undefined
-                        }
+                        data-request-line-id={item.request_line_id}
+                        onClick={() => {
+                          setActiveRequestLineId(item.request_line_id);
+                          setExpanded(new Set([item.request_line_id]));
+                        }}
+                        sx={{ cursor: 'pointer', bgcolor: activeRequestLineId === item.request_line_id ? '#B2DFDB' : undefined }}
                       >
                         <TableCell>
                           <IconButton
