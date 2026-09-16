@@ -722,14 +722,22 @@ def create_preparation_request(
         if allowed_line_ids:
             chosen_line_id = min(allowed_line_ids)
         else:
-            # Never guess: an unassigned preparer has no shared area to attach
-            # the request to, so their history would silently attach to a
-            # random line and never show up in the shared preparation history.
-            raise HTTPException(
-                status.HTTP_409_CONFLICT,
-                "You are not assigned to a preparation zone yet. "
-                "Ask an admin to assign one in Admin > Users.",
+            neutral_zone_name = f"Unassigned preparation - {user.personnel_id}"
+            neutral_zone = db.scalar(
+                select(ProductionLine).where(
+                    ProductionLine.name == neutral_zone_name,
+                    ProductionLine.is_zone.is_(True),
+                )
             )
+            if neutral_zone is None:
+                neutral_zone = ProductionLine(
+                    name=neutral_zone_name,
+                    is_active=True,
+                    is_zone=True,
+                )
+                db.add(neutral_zone)
+                db.flush()
+            chosen_line_id = neutral_zone.id
     elif allowed_line_ids and chosen_line_id not in allowed_line_ids:
         raise HTTPException(
             status.HTTP_403_FORBIDDEN,

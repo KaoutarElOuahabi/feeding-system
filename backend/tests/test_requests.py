@@ -6,7 +6,7 @@ Reuses the `catalog` fixture: part PN-1 has BOM materials M1 (qty 2) and M2 (qty
 from datetime import UTC, date, datetime, timedelta
 
 from app.core.dates import week_start
-from app.models.master_data import DailyPlan
+from app.models.master_data import DailyPlan, ProductionLine
 from app.models.requests import RequestLine
 from app.models.users import User, UserLine
 from fastapi.testclient import TestClient
@@ -325,6 +325,31 @@ def test_preparation_shared_requires_preparer_role(client, seed_users):
     assert client.get("/requests/preparation-shared").status_code == 401
     r = client.get("/requests/preparation-shared", headers=_auth(client, "5260"))
     assert r.status_code == 403
+
+
+def test_unassigned_preparer_can_request_without_being_assigned_to_a_real_line(
+    client, seed_users, catalog, make_user
+):
+    personnel_id = make_user("7004", "preparer")
+
+    response = client.post(
+        "/requests/preparation",
+        json={"material_code": "M1", "quantity": 3},
+        headers=_auth(client, personnel_id),
+    )
+
+    assert response.status_code == 201, response.text
+    body = response.json()
+    assert body["production_line_id"] > 0
+
+    db = _TestingSession()
+    try:
+        zone = db.get(ProductionLine, body["production_line_id"])
+        assert zone is not None
+        assert zone.is_zone is True
+        assert zone.name == "Unassigned preparation - 7004"
+    finally:
+        db.close()
 
 
 def test_preparation_shared_lists_same_area_history(client, seed_users, catalog, make_user):
