@@ -585,19 +585,19 @@ export function WarehousePrep() {
                 : { ...STICKY_TABLE_CONTAINER_SX, overflowX: 'auto', width: '100%' }
             }
           >
-            <Table stickyHeader>
+            <Table stickyHeader sx={{ '& .MuiTableHead-root': { position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } } }}>
               <TableHead>
                 <TableRow sx={{ bgcolor: '#CFD8DC' }}>
-                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, width: 48 }} />
-                  <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX}>Line / PN</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Requested</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX}>Fed</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Stock / WIP</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX}>Status</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX}>Requested By</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX}>Requested At</TableCell>
-                  <TableCell sx={STICKY_HEADER_CELL_SX} align="right">Actions</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, width: 48, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }} />
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }}>Material</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }}>Line / PN</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }} align="right">Requested</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }}>Fed</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }} align="right">Stock / WIP</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }}>Status</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }}>Requested By</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }}>Requested At</TableCell>
+                  <TableCell sx={{ ...STICKY_HEADER_CELL_SX, position: { xs: 'static', md: 'sticky' }, top: { xs: 'auto', md: 0 } }} align="right">Actions</TableCell>
                 </TableRow>
               </TableHead>
               <TableBody>
