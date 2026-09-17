@@ -17,14 +17,13 @@ ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
       <GlobalStyles
         styles={{
           '*': { boxSizing: 'border-box' },
-          html: { WebkitTextSizeAdjust: '100%', overflowX: 'hidden' },
+          html: { WebkitTextSizeAdjust: '100%' },
           body: {
             margin: 0,
             minWidth: 0,
             width: '100%',
             minHeight: '100vh',
             backgroundColor: '#F5F5F5',
-            overflowX: 'hidden',
           },
           '#root': {
             width: '100%',
