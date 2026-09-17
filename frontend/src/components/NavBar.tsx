@@ -280,7 +280,7 @@ export function NavBar() {
         boxShadow: '0 6px 20px rgba(20, 107, 69, 0.35)',
       }}
     >
-      <Toolbar sx={{ gap: { xs: 1, md: 2 } }}>
+      <Toolbar sx={{ gap: { xs: 0.5, md: 2 }, px: { xs: 1, sm: 2 }, minHeight: { xs: 56, sm: 64 } }}>
         {/* Hamburger on mobile (only when there are items to show). */}
         {isMobile && items.length > 0 && (
           <>
@@ -289,6 +289,7 @@ export function NavBar() {
               edge="start"
               aria-label="menu"
               onClick={(e) => setNavAnchorEl(e.currentTarget)}
+              sx={{ p: { xs: 0.75, sm: 1 } }}
             >
               <Badge color="error" badgeContent={alertCount} max={99} invisible={alertCount === 0}>
                 <MenuIcon />
@@ -328,6 +329,8 @@ export function NavBar() {
             color: HEADER_TEXT,
             fontWeight: 700,
             letterSpacing: '0.02em',
+            fontSize: { xs: '0.95rem', sm: '1.25rem' },
+            lineHeight: 1.2,
           }}
           onClick={() => navigate('/')}
         >
@@ -373,10 +376,10 @@ export function NavBar() {
           )}
         </Box>
 
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 1 }}>
+        <Box sx={{ display: 'flex', alignItems: 'center', gap: { xs: 0, sm: 1 } }}>
           <Box sx={{ display: { xs: 'none', sm: 'flex' }, alignItems: 'center', gap: 1 }}>
             <Typography variant="body1" sx={{ color: HEADER_TEXT, fontWeight: 500 }}>
-            {user.full_name}
+              {user.full_name}
             </Typography>
             <Chip
               size="small"

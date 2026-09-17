@@ -403,18 +403,17 @@ export function WarehousePrep() {
     <Stack spacing={3}>
       <Box sx={{ display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 2 }}>
         <Box>
-          <Typography component="h1" variant="h1">
+          <Typography component="h1" variant="h1" sx={{ fontSize: { xs: '1.75rem', sm: '2.2rem' } }}>
             Scan To Feed
           </Typography>
-          <Typography variant="body2">
+          <Typography variant="body2" sx={{ fontSize: { xs: '0.72rem', sm: '0.75rem' } }}>
             Logistics view · {new Date().toLocaleDateString()} · Scan boxes and feed requests
           </Typography>
         </Box>
       </Box>
 
-
       {/* Filter row */}
-      {!activeRow && <Paper sx={{ p: 3 }}>
+      {!activeRow && <Paper sx={{ p: { xs: 2, sm: 3 } }}>
         <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ sm: 'center' }}>
           <FormControl sx={{ minWidth: 220 }} error={linesQuery.isError}>
             <InputLabel id="line-label">Production line</InputLabel>
@@ -475,9 +474,9 @@ export function WarehousePrep() {
 
       <Paper
         sx={{
-          p: 3,
+          p: { xs: 2, sm: 3 },
           position: 'sticky',
-          top: { xs: 64, sm: 72 },
+          top: { xs: 58, sm: 72 },
           zIndex: 2,
           bgcolor: 'background.paper',
           boxShadow: 3,
@@ -527,14 +526,13 @@ export function WarehousePrep() {
             autoFocus
             autoComplete="off"
             disabled={scanMutation.isPending}
-            // Large, tap-friendly scan field for phones on the floor.
-            sx={{ '& input': { fontSize: { xs: '1.25rem', sm: '1rem' }, py: { xs: 2, sm: 1 } }, '& .MuiInputBase-root': { minHeight: 48 } }}
+            sx={{ '& input': { fontSize: { xs: '1.1rem', sm: '1rem' }, py: { xs: 1.5, sm: 1 } }, '& .MuiInputBase-root': { minHeight: { xs: 52, sm: 48 } } }}
           />
           <TextField
             label="Qty (optional)"
             placeholder="Whole box"
             type="number"
-            sx={{ minWidth: { xs: '100%', sm: 160 } }}
+            sx={{ minWidth: { xs: '100%', sm: 160 }, width: { xs: '100%', sm: 'auto' } }}
             value={qty}
             onChange={(e) => setQty(e.target.value)}
             onKeyDown={handleHuKeyDown}
@@ -545,7 +543,7 @@ export function WarehousePrep() {
             variant="contained"
             onClick={submitScan}
             disabled={scanMutation.isPending || hu.trim() === ''}
-            sx={{ minHeight: 48, px: 4, width: { xs: '100%', sm: 'auto' }, fontSize: '1rem' }}
+            sx={{ minHeight: { xs: 48, sm: 48 }, px: 4, width: { xs: '100%', sm: 'auto' }, fontSize: '1rem' }}
           >
             Feed
           </Button>
@@ -583,8 +581,8 @@ export function WarehousePrep() {
             key={activeRequestLineId ?? 'all-requests'}
             sx={
               activeRow
-                ? { overflow: 'visible' }
-                : STICKY_TABLE_CONTAINER_SX
+                ? { overflowX: 'auto', width: '100%' }
+                : { ...STICKY_TABLE_CONTAINER_SX, overflowX: 'auto', width: '100%' }
             }
           >
             <Table stickyHeader>

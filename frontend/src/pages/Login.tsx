@@ -52,50 +52,54 @@ export function Login() {
         minHeight: '100vh',
         alignItems: 'center',
         justifyContent: 'center',
-        px: 2,
-        py: 3,
+        px: { xs: 1.25, sm: 2 },
+        py: { xs: 2, sm: 3 },
       }}
     >
-      <Paper sx={{ width: '100%', maxWidth: 400, overflow: 'hidden' }}>
+      <Paper sx={{ width: '100%', maxWidth: { xs: '100%', sm: 420 }, overflow: 'hidden', borderRadius: 2 }}>
         <Box sx={{ height: 8, bgcolor: 'primary.main' }} />
-        <Box sx={{ p: 3 }}>
+        <Box sx={{ p: { xs: 2, sm: 3 } }}>
           <Box sx={{ display: 'flex', flexDirection: 'column', alignItems: 'center', mb: 2 }}>
-            <LockOutlinedIcon color="primary" />
-            <Typography variant="h1" sx={{ mt: 1 }}>
-            Feeding System
+            <LockOutlinedIcon color="primary" sx={{ fontSize: { xs: 28, sm: 32 } }} />
+            <Typography variant="h1" sx={{ mt: 1, fontSize: { xs: '1.7rem', sm: '2.2rem' }, textAlign: 'center' }}>
+              Feeding System
             </Typography>
           </Box>
 
           <Box component="form" onSubmit={onSubmit} noValidate>
-          {error && (
-            <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>
-              {error}
-            </Alert>
-          )}
-          <TextField
-            label="Name or Personnel ID"
-            fullWidth
-            required
-            autoFocus
-            margin="normal"
-            value={personnelId}
-            onChange={(event) => setPersonnelId(event.target.value)}
-          />
-          <TextField
-            label="Password"
-            type="password"
-            fullWidth
-            required
-            margin="normal"
-            value={password}
-            onChange={(event) => setPassword(event.target.value)}
-          />
+            {error && (
+              <Alert severity="error" onClose={() => setError(null)} sx={{ mb: 2 }}>
+                {error}
+              </Alert>
+            )}
+            <TextField
+              label="Name or Personnel ID"
+              fullWidth
+              required
+              autoFocus
+              margin="normal"
+              value={personnelId}
+              onChange={(event) => setPersonnelId(event.target.value)}
+              size="small"
+              sx={{ '& .MuiInputBase-root': { minHeight: { xs: 52, sm: 56 } } }}
+            />
+            <TextField
+              label="Password"
+              type="password"
+              fullWidth
+              required
+              margin="normal"
+              value={password}
+              onChange={(event) => setPassword(event.target.value)}
+              size="small"
+              sx={{ '& .MuiInputBase-root': { minHeight: { xs: 52, sm: 56 } } }}
+            />
             <Button
               type="submit"
               variant="contained"
               fullWidth
               size="large"
-              sx={{ mt: 2 }}
+              sx={{ mt: 2, minHeight: { xs: 48, sm: 52 } }}
               disabled={submitting || personnelId.trim() === '' || password === ''}
             >
               {submitting ? <CircularProgress size={24} color="inherit" /> : 'Login'}

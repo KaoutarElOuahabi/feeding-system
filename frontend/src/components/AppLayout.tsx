@@ -46,7 +46,8 @@ export function AppLayout() {
         maxWidth={false}
         sx={{
           width: '100%',
-          maxWidth: '100%',
+          maxWidth: { xs: '100%', lg: 1400 },
+          mx: 'auto',
           py: { xs: 1.5, sm: 3 },
           px: { xs: 1, sm: 2, md: 3 },
           minWidth: 0,
