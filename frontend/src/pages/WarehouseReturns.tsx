@@ -58,6 +58,17 @@ function extractReturnCause(note: string | null): string {
   return note;
 }
 
+function extractReturnHu(note: string | null): string {
+  if (!note) return '—';
+  const marker = 'VDA HU:';
+  const index = note.indexOf(marker);
+  if (index === -1) return '—';
+
+  const remaining = note.slice(index + marker.length).trim();
+  const sepIndex = remaining.indexOf(' - ');
+  return (sepIndex >= 0 ? remaining.slice(0, sepIndex) : remaining).trim() || '—';
+}
+
 function formatElapsed(iso: string): string {
   const normalized = iso.endsWith('Z') || iso.includes('+') ? iso : `${iso}Z`;
   const start = new Date(normalized);
@@ -181,6 +192,7 @@ export function WarehouseReturns() {
               <Table stickyHeader>
                 <TableHead>
                   <TableRow sx={{ bgcolor: '#CFD8DC' }}>
+                    <TableCell sx={STICKY_HEADER_CELL_SX}>HU</TableCell>
                     <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
                     <TableCell sx={STICKY_HEADER_CELL_SX}>Line</TableCell>
                     <TableCell sx={{ ...STICKY_HEADER_CELL_SX }} align="right">Qty to return</TableCell>
@@ -193,6 +205,11 @@ export function WarehouseReturns() {
                 <TableBody>
                   {(returnsQuery.data ?? []).map((item) => (
                     <TableRow key={item.request_line_id} hover>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={600}>
+                          {extractReturnHu(item.note)}
+                        </Typography>
+                      </TableCell>
                       <TableCell>
                         <Typography variant="body2" fontWeight={600}>
                           {item.material_code}
@@ -292,6 +309,7 @@ export function WarehouseReturns() {
               <Table stickyHeader>
                 <TableHead>
                   <TableRow sx={{ bgcolor: '#CFD8DC' }}>
+                    <TableCell sx={STICKY_HEADER_CELL_SX}>HU</TableCell>
                     <TableCell sx={STICKY_HEADER_CELL_SX}>Material</TableCell>
                     <TableCell sx={STICKY_HEADER_CELL_SX}>Line</TableCell>
                     <TableCell sx={{ ...STICKY_HEADER_CELL_SX }} align="right">Qty</TableCell>
@@ -305,6 +323,11 @@ export function WarehouseReturns() {
                 <TableBody>
                   {(returnsHistoryQuery.data ?? []).map((item) => (
                     <TableRow key={item.request_line_id} hover>
+                      <TableCell>
+                        <Typography variant="body2" fontWeight={600}>
+                          {extractReturnHu(item.note)}
+                        </Typography>
+                      </TableCell>
                       <TableCell>
                         <Typography variant="body2" fontWeight={600}>
                           {item.material_code}
