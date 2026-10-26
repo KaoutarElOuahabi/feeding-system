@@ -33,6 +33,7 @@ class PlanImportJob(BaseModel):
 
     job_id: int
     status: str  # "PENDING"
+    message: str | None = None
 
 
 class PlanImportStatus(BaseModel):

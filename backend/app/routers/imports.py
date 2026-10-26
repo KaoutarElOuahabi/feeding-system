@@ -102,7 +102,11 @@ def upload_plan(
         source_file,
         current_user.id,
     )
-    return PlanImportJob(job_id=job_id, status="PENDING")
+    return PlanImportJob(
+        job_id=job_id,
+        status="PENDING",
+        message="Plan import queued and running in the background.",
+    )
 
 
 @router.get("/plan/status/{job_id}", response_model=PlanImportStatus)
@@ -140,6 +144,43 @@ def upload_lt10(
         )
     finally:
         _cleanup(path)
+
+
+@router.post("/lt10/trigger", response_model=PlanImportJob, status_code=status.HTTP_202_ACCEPTED)
+def trigger_lt10_refresh(
+    current_user: User = Depends(require_stock_import),
+    db: Session = Depends(get_db),
+) -> PlanImportJob:
+    """Queue an LT10 refresh job; the automation worker or manual flow can poll it."""
+    job_id = imports_service.create_pending_import(
+        db, import_type="lt10", source_file="SAP LT10 refresh", user_id=current_user.id
+    )
+    return PlanImportJob(
+        job_id=job_id,
+        status="PENDING",
+        message="LT10 refresh queued and waiting for the SAP automation worker.",
+    )
+
+
+@router.get("/lt10/status/{job_id}", response_model=PlanImportStatus)
+def lt10_import_status(
+    job_id: int,
+    current_user: User = Depends(require_stock_import),
+    db: Session = Depends(get_db),
+) -> PlanImportStatus:
+    """Poll a queued LT10 refresh: PENDING while the worker is running, then OK or FAILED."""
+    row = imports_service.get_lt10_import_status(db, job_id)
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND, detail="LT10 import job not found."
+        )
+    return PlanImportStatus(
+        job_id=row.id,
+        status=row.status,
+        rows_loaded=row.rows_loaded,
+        message=row.message,
+        source_file=row.source_file,
+    )
 
 
 @router.post("/materials", response_model=ImportResult)

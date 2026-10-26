@@ -126,6 +126,21 @@ def test_lt10_upload_replaces_stock(client, seed_users, make_user, tmp_path):
         db.close()
 
 
+def test_lt10_refresh_trigger_creates_pending_job(client, seed_users, make_user):
+    make_user("8000", "procurement")
+
+    resp = client.post("/imports/lt10/trigger", headers=_auth(client, "8000"))
+    assert resp.status_code == 202, resp.text
+    body = resp.json()
+    assert body["status"] == "PENDING"
+    assert body["job_id"] > 0
+    assert "queued" in body["message"].lower()
+
+    history = client.get("/imports/history", headers=_auth(client, "8000")).json()
+    assert history[0]["import_type"] == "lt10"
+    assert history[0]["status"] == "PENDING"
+
+
 # --- Plan upload ------------------------------------------------------------
 def test_plan_upload_loads_daily_plan(client, seed_users, make_user, tmp_path):
     make_user("8000", "procurement")

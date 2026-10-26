@@ -831,6 +831,14 @@ def get_plan_import_status(db: Session, job_id: int) -> StockImportLog | None:
     return row
 
 
+def get_lt10_import_status(db: Session, job_id: int) -> StockImportLog | None:
+    """The LT10 refresh log row for ``job_id``, or None if unknown/not LT10."""
+    row = db.get(StockImportLog, job_id)
+    if row is None or row.import_type != "lt10":
+        return None
+    return row
+
+
 def import_history(db: Session, limit: int = 50) -> list[ImportLogRead]:
     """Recent import attempts (plan + LT10), newest first, with who ran each."""
     rows = db.execute(

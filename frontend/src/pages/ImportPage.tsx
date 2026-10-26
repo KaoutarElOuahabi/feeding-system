@@ -360,6 +360,7 @@ function UploadCard({
 }
 
 function WarehouseStockImportPage() {
+  const queryClient = useQueryClient();
   const historyQuery = useQuery({
     queryKey: ['import-history'],
     queryFn: async () => {
@@ -368,6 +369,47 @@ function WarehouseStockImportPage() {
     },
   });
   const rows = historyQuery.data ?? [];
+  const [triggerJobId, setTriggerJobId] = useState<number | null>(null);
+  const [triggerMessage, setTriggerMessage] = useState<string | null>(null);
+
+  const triggerMutation = useMutation({
+    mutationFn: async () => {
+      const { data } = await apiClient.post<PlanImportJob>('/imports/lt10/trigger');
+      return data;
+    },
+    onSuccess: (data) => {
+      setTriggerJobId(data.job_id);
+      setTriggerMessage('LT10 refresh queued. Waiting for the automation job to finish…');
+    },
+    onError: (error) => {
+      setTriggerMessage(apiErrorMessage(error, 'LT10 refresh could not be triggered.'));
+    },
+  });
+
+  const triggerStatusQuery = useQuery({
+    queryKey: ['lt10-trigger-status', triggerJobId],
+    enabled: triggerJobId !== null,
+    queryFn: async () => {
+      const { data } = await apiClient.get<PlanImportStatus>(`/imports/lt10/status/${triggerJobId}`);
+      return data;
+    },
+    refetchInterval: (query) => {
+      const status = query.state.data?.status;
+      return status === 'OK' || status === 'FAILED' ? false : 2000;
+    },
+  });
+
+  useEffect(() => {
+    const status = triggerStatusQuery.data?.status;
+    if (status === 'OK' || status === 'FAILED') {
+      setTriggerMessage(
+        triggerStatusQuery.data?.message ??
+          (status === 'OK' ? 'LT10 refresh completed.' : 'LT10 refresh failed.'),
+      );
+      setTriggerJobId(null);
+      queryClient.invalidateQueries({ queryKey: ['import-history'] });
+    }
+  }, [triggerStatusQuery.data?.status, triggerStatusQuery.data?.message, queryClient]);
 
   return (
     <Stack spacing={3}>
@@ -377,6 +419,34 @@ function WarehouseStockImportPage() {
           Upload the latest SAP LT10 export when a box cannot be found. This replaces the live stock snapshot for everyone.
         </Typography>
       </Box>
+
+      <Paper sx={{ p: 3 }}>
+        <Stack spacing={2}>
+          <Stack direction={{ xs: 'column', sm: 'row' }} spacing={2} alignItems={{ xs: 'stretch', sm: 'center' }}>
+            <Button
+              variant="contained"
+              color="primary"
+              size="large"
+              disabled={triggerMutation.isPending || triggerStatusQuery.isFetching}
+              onClick={() => triggerMutation.mutate()}
+            >
+              {triggerMutation.isPending || triggerStatusQuery.isFetching
+                ? 'Refreshing LT10…'
+                : 'Refresh LT10 now'}
+            </Button>
+            <Typography variant="body2" color="text.secondary">
+              One-click trigger for the SAP LT10 automation worker.
+            </Typography>
+          </Stack>
+
+          {triggerMessage && (
+            <Alert severity={triggerStatusQuery.data?.status === 'FAILED' || triggerMutation.isError ? 'error' : 'success'}>
+              {triggerMessage}
+            </Alert>
+          )}
+        </Stack>
+      </Paper>
+
       <UploadCard
         endpoint="/imports/lt10"
         type="lt10"
